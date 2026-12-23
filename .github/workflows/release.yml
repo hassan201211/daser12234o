@@ -1,0 +1,110 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - v*
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: 'true'
+
+      - name: Prepare dependencies (Xcode)
+        run: |
+          sudo xcode-select -s /Applications/Xcode_16.0.app || sudo xcode-select -s /Applications/Xcode.app
+
+      - name: Force Clean SPM Cache
+        run: |
+          find . -name "Package.resolved" -delete
+          rm -rf ~/Library/Caches/org.swift.swiftpm
+          rm -rf .build
+
+      - name: Configure Room Launch Screen & Name
+        run: |
+          find Feather -maxdepth 4 -name "Info.plist" -print0 | while IFS= read -r -d '' plist; do
+            for key in UILaunchScreen UILaunchScreen~iphone UILaunchScreen~ipad UILaunchStoryboardName UILaunchStoryboardName~iphone UILaunchStoryboardName~ipad UILaunchImages UILaunchImageFile; do
+              /usr/libexec/PlistBuddy -c "Delete :$key" "$plist" 2>/dev/null || true
+            done
+            /usr/libexec/PlistBuddy -c "Add :UILaunchScreen dict" "$plist"
+            /usr/libexec/PlistBuddy -c "Add :UILaunchScreen:UIImageRespectsSafeAreaInsets bool false" "$plist"
+            /usr/libexec/PlistBuddy -c "Delete :UIUserInterfaceStyle" "$plist" 2>/dev/null || true
+            /usr/libexec/PlistBuddy -c "Add :UIUserInterfaceStyle string Dark" "$plist"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Room" "$plist" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string Room" "$plist"
+          done
+
+      - name: Build
+        run: |
+          agvtool new-version -all ${{ github.run_number }}
+
+          xcodebuild clean build \
+            -project Feather.xcodeproj \
+            -scheme Feather \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            EXCLUDED_ARCHS="x86_64" \
+            CODE_SIGNING_ALLOWED=NO \
+            ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES=NO \
+            CONFIGURATION_BUILD_DIR="$PWD/build"
+
+          mkdir -p _build/Payload
+
+          APP_PATH=$(find "$PWD/build" -name "Room.app" -o -name "Feather.app" | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            echo "Error: Could not find .app file."
+            exit 1
+          fi
+
+          cp -r "$APP_PATH" _build/Payload/
+
+          COPIED_APP=$(find _build/Payload -maxdepth 1 -name "*.app" | head -n 1)
+          if [ -n "$COPIED_APP" ]; then
+            # حذف أي ملفات شاشة إقلاع (Storyboard/Nib) تحمل شعار الريشة
+            find "$COPIED_APP" -iname "*Launch*.storyboardc" -exec rm -rf {} + 2>/dev/null || true
+            find "$COPIED_APP" -iname "*Launch*.nib" -exec rm -rf {} + 2>/dev/null || true
+
+            # حذف جميع مفاتيح شاشة الإقلاع القديمة وتثبيت شاشة إقلاع داكنة نظيفة
+            for key in UILaunchScreen UILaunchScreen~iphone UILaunchScreen~ipad UILaunchStoryboardName UILaunchStoryboardName~iphone UILaunchStoryboardName~ipad UILaunchImages UILaunchImageFile; do
+              /usr/libexec/PlistBuddy -c "Delete :$key" "$COPIED_APP/Info.plist" 2>/dev/null || true
+            done
+            /usr/libexec/PlistBuddy -c "Add :UILaunchScreen dict" "$COPIED_APP/Info.plist"
+            /usr/libexec/PlistBuddy -c "Add :UILaunchScreen:UIImageRespectsSafeAreaInsets bool false" "$COPIED_APP/Info.plist"
+            /usr/libexec/PlistBuddy -c "Delete :UIUserInterfaceStyle" "$COPIED_APP/Info.plist" 2>/dev/null || true
+            /usr/libexec/PlistBuddy -c "Add :UIUserInterfaceStyle string Dark" "$COPIED_APP/Info.plist"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Room" "$COPIED_APP/Info.plist" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string Room" "$COPIED_APP/Info.plist"
+
+            if [ -f "Feather/intro.mp4" ]; then
+              cp "Feather/intro.mp4" "$COPIED_APP/intro.mp4"
+              echo "تم نسخ Feather/intro.mp4 داخل التطبيق بنجاح"
+            elif [ -f "intro.mp4" ]; then
+              cp "intro.mp4" "$COPIED_APP/intro.mp4"
+              echo "تم نسخ intro.mp4 داخل التطبيق بنجاح"
+            fi
+          fi
+
+          mkdir -p packages
+          cd _build
+          zip -r ../packages/Room.ipa Payload
+
+      - name: Get Version
+        id: get_version
+        run: |
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" _build/Payload/*.app/Info.plist)
+          echo "VERSION=${VERSION}" >> $GITHUB_ENV
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Room ${{ github.ref_name }}
+          tag_name: ${{ github.ref_name }}
+          files: packages/Room.ipa
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          draft: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,0 +1,18 @@
+[
+  {
+    "id": "notif_new_99",
+    "title": "تحديث جديد وصل 🔥",
+    "body": "تم تحديث التطبيقات بنجاح!",
+    "type": "update",
+    "iconURL": "",
+    "bundleId": ""
+  },
+  {
+    "id": "test_live_2026_1",
+    "title": "تجربة إشعارات متجر Room 🔔",
+    "body": "تم وصول الإشعار بنجاح  ",
+    "type": "news",
+    "iconURL": "",
+    "bundleId": ""
+  }
+]
