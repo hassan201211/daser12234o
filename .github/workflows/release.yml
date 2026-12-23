@@ -9,6 +9,8 @@ on:
 jobs:
   build:
     runs-on: macos-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -96,12 +98,23 @@ jobs:
         run: |
           VERSION=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" _build/Payload/*.app/Info.plist)
           echo "VERSION=${VERSION}" >> $GITHUB_ENV
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            echo "RELEASE_TAG=${{ github.ref_name }}" >> $GITHUB_ENV
+          else
+            echo "RELEASE_TAG=v${VERSION}-b${{ github.run_number }}" >> $GITHUB_ENV
+          fi
+
+      - name: Upload Room.ipa Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Room-IPA-${{ github.run_number }}
+          path: packages/Room.ipa
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
-          name: Room ${{ github.ref_name }}
-          tag_name: ${{ github.ref_name }}
+          name: Room ${{ env.RELEASE_TAG }}
+          tag_name: ${{ env.RELEASE_TAG }}
           files: packages/Room.ipa
           generate_release_notes: true
           fail_on_unmatched_files: true
