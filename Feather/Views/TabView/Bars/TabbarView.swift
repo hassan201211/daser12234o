@@ -2310,16 +2310,95 @@ struct RoomStoreRepo: Decodable, Sendable {
 	}
 }
 
+struct RoomTodayCollection: Identifiable, Codable, Hashable, Sendable {
+	let id: String
+	let eyebrow: String
+	let title: String
+	let subtitle: String?
+	let apps: [RoomStoreApp]
+	let appIds: [String]
+
+	enum CodingKeys: String, CodingKey {
+		case id, eyebrow, label, badge, tag, title, name, subtitle, description
+		case apps, items, games, appIds, app_ids, bundleIds, bundle_ids
+	}
+
+	init(
+		id: String = UUID().uuidString,
+		eyebrow: String,
+		title: String,
+		subtitle: String? = nil,
+		apps: [RoomStoreApp] = [],
+		appIds: [String] = []
+	) {
+		self.id = id
+		self.eyebrow = eyebrow
+		self.title = title
+		self.subtitle = subtitle
+		self.apps = apps
+		self.appIds = appIds
+	}
+
+	init(from decoder: Decoder) throws {
+		let c = try decoder.container(keyedBy: CodingKeys.self)
+		let decodedTitle = ((try? c.decode(String.self, forKey: .title))
+			?? (try? c.decode(String.self, forKey: .name))
+			?? "تطبيقات مختارة").trimmingCharacters(in: .whitespacesAndNewlines)
+		let decodedEyebrow = ((try? c.decode(String.self, forKey: .eyebrow))
+			?? (try? c.decode(String.self, forKey: .label))
+			?? (try? c.decode(String.self, forKey: .badge))
+			?? (try? c.decode(String.self, forKey: .tag))
+			?? "المفضلة لدينا").trimmingCharacters(in: .whitespacesAndNewlines)
+		let decodedSub = ((try? c.decode(String.self, forKey: .subtitle))
+			?? (try? c.decode(String.self, forKey: .description)))?.trimmingCharacters(in: .whitespacesAndNewlines)
+		let rawId = (try? c.decode(String.self, forKey: .id))?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+		self.title = decodedTitle.isEmpty ? "تطبيقات مختارة" : decodedTitle
+		self.eyebrow = decodedEyebrow.isEmpty ? "المفضلة لدينا" : decodedEyebrow
+		self.subtitle = (decodedSub?.isEmpty == false) ? decodedSub : nil
+		self.id = (rawId?.isEmpty == false) ? rawId! : "\(self.eyebrow)_\(self.title)"
+
+		if let a = try? c.decode(LossyDecodableArray<RoomStoreApp>.self, forKey: .apps) {
+			self.apps = a.elements
+		} else if let a = try? c.decode(LossyDecodableArray<RoomStoreApp>.self, forKey: .items) {
+			self.apps = a.elements
+		} else if let a = try? c.decode(LossyDecodableArray<RoomStoreApp>.self, forKey: .games) {
+			self.apps = a.elements
+		} else {
+			self.apps = []
+		}
+
+		self.appIds = (try? c.decode([String].self, forKey: .appIds))
+			?? (try? c.decode([String].self, forKey: .app_ids))
+			?? (try? c.decode([String].self, forKey: .bundleIds))
+			?? (try? c.decode([String].self, forKey: .bundle_ids))
+			?? []
+	}
+
+	func encode(to encoder: Encoder) throws {
+		var c = encoder.container(keyedBy: CodingKeys.self)
+		try c.encode(id, forKey: .id)
+		try c.encode(eyebrow, forKey: .eyebrow)
+		try c.encode(title, forKey: .title)
+		try c.encodeIfPresent(subtitle, forKey: .subtitle)
+		try c.encode(apps, forKey: .apps)
+		try c.encode(appIds, forKey: .appIds)
+	}
+}
+
 private struct RoomFlexibleAppsEnvelope: Decodable, Sendable {
 	let apps: [RoomStoreApp]
+	let collections: [RoomTodayCollection]
 
 	enum CodingKeys: String, CodingKey {
 		case apps, cards, today, results, items, data
+		case collections, lists, groups
 	}
 
 	init(from decoder: Decoder) throws {
 		if let direct = try? LossyDecodableArray<RoomStoreApp>(from: decoder) {
 			self.apps = direct.elements
+			self.collections = []
 			return
 		}
 		let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -2337,6 +2416,16 @@ private struct RoomFlexibleAppsEnvelope: Decodable, Sendable {
 			self.apps = a.elements
 		} else {
 			self.apps = []
+		}
+
+		if let cols = try? c.decode(LossyDecodableArray<RoomTodayCollection>.self, forKey: .collections) {
+			self.collections = cols.elements
+		} else if let cols = try? c.decode(LossyDecodableArray<RoomTodayCollection>.self, forKey: .lists) {
+			self.collections = cols.elements
+		} else if let cols = try? c.decode(LossyDecodableArray<RoomTodayCollection>.self, forKey: .groups) {
+			self.collections = cols.elements
+		} else {
+			self.collections = []
 		}
 	}
 }
@@ -2439,6 +2528,7 @@ class RoomStoreViewModel: ObservableObject {
 	@Published var appsList: [RoomStoreApp] = []
 	@Published var gamesList: [RoomStoreApp] = []
 	@Published var todayFeatured: [RoomStoreApp] = []
+	@Published var adminTodayCollections: [RoomTodayCollection] = []
 	@Published var appsBySubCategory: [String: [RoomStoreApp]] = [:]
 	@Published var remoteStoreConfig: RoomRemoteStoreConfig? = nil
 
@@ -2541,6 +2631,7 @@ class RoomStoreViewModel: ObservableObject {
 	private let continuousNotifFileName = "Room_continuous_updates_queue.json"
 	private let appsDiskCacheFileName = "Room_apps_1000_cache.json"
 	private let todayDiskCacheFileName = "Room_today_cards_cache.json"
+	private let todayCollectionsDiskCacheFileName = "Room_today_collections_cache.json"
 	private var didTriggerInitialPreload = false
 
 	// MARK: - روابط لوحة تحكم dr-doom.co.uk + رابط التوقيع على سيرفرك
@@ -2618,6 +2709,13 @@ class RoomStoreViewModel: ObservableObject {
 	}
 
 	private func loadAppsFromDiskCacheImmediately() {
+		if let colURL = cacheFileURL(todayCollectionsDiskCacheFileName),
+		   let cData = try? Data(contentsOf: colURL),
+		   let cachedCols = try? JSONDecoder().decode([RoomTodayCollection].self, from: cData),
+		   !cachedCols.isEmpty {
+			self.adminTodayCollections = cachedCols
+		}
+
 		if let todayURL = cacheFileURL(todayDiskCacheFileName),
 		   let tData = try? Data(contentsOf: todayURL),
 		   let cachedToday = try? JSONDecoder().decode([RoomStoreApp].self, from: tData),
@@ -2842,8 +2940,81 @@ class RoomStoreViewModel: ObservableObject {
 				RoomImageCache.shared.prefetch(urls: urls)
 				self.saveAppsToDiskCache(apps: self.allApps, today: decoded.apps)
 			}
+			if !decoded.collections.isEmpty {
+				self.adminTodayCollections = decoded.collections
+				let colIconURLs = decoded.collections.flatMap { $0.apps.prefix(6).map(\.iconURL) }
+				RoomImageCache.shared.prefetch(urls: colIconURLs)
+				if let colURL = cacheFileURL(todayCollectionsDiskCacheFileName),
+				   let encoded = try? JSONEncoder().encode(decoded.collections) {
+					try? encoded.write(to: colURL, options: .atomic)
+				}
+			}
 		} catch {
 		}
+	}
+
+	func resolvedApps(for collection: RoomTodayCollection) -> [RoomStoreApp] {
+		var result: [RoomStoreApp] = []
+		var seen = Set<String>()
+		for app in collection.apps {
+			if seen.insert(app.id).inserted {
+				result.append(app)
+			}
+		}
+		if !collection.appIds.isEmpty {
+			let lookupLower = Set(collection.appIds.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+			for app in allApps {
+				let idMatch = lookupLower.contains(app.id.lowercased())
+				let bundleMatch = lookupLower.contains(app.safeBundleId.lowercased())
+				let nameMatch = lookupLower.contains(app.name.lowercased())
+				if (idMatch || bundleMatch || nameMatch) && seen.insert(app.id).inserted {
+					result.append(app)
+				}
+			}
+		}
+		return result
+	}
+
+	var effectiveTodayCollections: [RoomTodayCollection] {
+		if !adminTodayCollections.isEmpty {
+			return adminTodayCollections
+		}
+
+		var defaults: [RoomTodayCollection] = []
+
+		// 1) مجموعة التطبيقات المختارة (تُعطى الأولوية للتطبيقات التي لها أيقونة واضحة)
+		let featuredIDs = Set(todayFeatured.prefix(2).map(\.id))
+		let appSource = appsList.isEmpty ? allApps : appsList
+		let appsWithIcons = appSource.filter { !$0.iconURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !featuredIDs.contains($0.id) }
+		let appsPool = appsWithIcons.isEmpty ? appSource : appsWithIcons
+		if !appsPool.isEmpty {
+			defaults.append(
+				RoomTodayCollection(
+					id: "default_indie_apps",
+					eyebrow: "المفضلة لدينا",
+					title: "تطبيقات مستقلة نستمتع بها",
+					subtitle: "مجموعة مختارة من أفضل التطبيقات المعدّلة والمفتوحة المزايا.",
+					apps: Array(appsPool.prefix(30))
+				)
+			)
+		}
+
+		// 2) مجموعة الألعاب المختارة (تُعطى الأولوية للألعاب التي لها أيقونة واضحة بدون مربعات بيضاء)
+		let gamesWithIcons = gamesList.filter { !$0.iconURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+		let gamesPool = gamesWithIcons.count >= 5 ? gamesWithIcons : (gamesWithIcons + gamesList.filter { $0.iconURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+		if !gamesPool.isEmpty {
+			defaults.append(
+				RoomTodayCollection(
+					id: "default_curated_games",
+					eyebrow: "اختيارات الألعاب",
+					title: "ألعاب معدّلة ننصح بها",
+					subtitle: "أفضل الألعاب المعدّلة والمفتوحة جاهزة للتثبيت المباشر.",
+					apps: Array(gamesPool.prefix(30))
+				)
+			)
+		}
+
+		return defaults
 	}
 
 	func fetchAppsFromAdminAPI() async {
@@ -4272,6 +4443,7 @@ private struct RoomInteractiveCardButtonStyle: ButtonStyle {
 struct RoomTodayView: View {
 	@ObservedObject var viewModel: RoomStoreViewModel
 	@State private var selectedApp: RoomStoreApp? = nil
+	@State private var selectedCollection: RoomTodayCollection? = nil
 	@State private var showSettings = false
 	@State private var showNotifications = false
 	@State private var visibleCardCount: Int = 8
@@ -4290,15 +4462,8 @@ struct RoomTodayView: View {
 		return list
 	}
 
-	private var curatedMiniListApps: [RoomStoreApp] {
-		let source = viewModel.appsList.isEmpty ? viewModel.allApps : viewModel.appsList
-		let featuredIDs = Set(viewModel.todayFeatured.prefix(2).map(\.id))
-		let filtered = source.filter { !featuredIDs.contains($0.id) }
-		return Array((filtered.isEmpty ? source : filtered).prefix(5))
-	}
-
-	private var curatedGamesMiniList: [RoomStoreApp] {
-		Array(viewModel.gamesList.prefix(5))
+	private var todayCollections: [RoomTodayCollection] {
+		viewModel.effectiveTodayCollections
 	}
 
 	var body: some View {
@@ -4345,8 +4510,9 @@ struct RoomTodayView: View {
 					.padding(.horizontal, 16)
 				}
 
-				// 3) البطاقات التفاعلية المتنوعة مع تحميل تدريجي خفيف + احترام نوع البطاقة من لوحة التحكم
+				// 3) البطاقات التفاعلية المتنوعة مع تحميل تدريجي خفيف + احترام نوع البطاقة والمجموعات من لوحة التحكم
 				let cards = curatedTodayApps
+				let collections = todayCollections
 				LazyVStack(spacing: 18) {
 					ForEach(Array(cards.prefix(visibleCardCount).enumerated()), id: \.element.id) { index, app in
 						let resolvedStyle = app.cardStyle
@@ -4359,17 +4525,6 @@ struct RoomTodayView: View {
 									onOpenDetail: { selectedApp = app },
 									onInstallTap: { viewModel.enqueueOrStartInstall(app: app) }
 								)
-
-								if index == 1 && !curatedMiniListApps.isEmpty {
-									TodayCuratedListCard(
-										eyebrow: "المفضلة لدينا",
-										title: "تطبيقات مستقلة نستمتع بها",
-										apps: curatedMiniListApps,
-										viewModel: viewModel,
-										onOpenDetail: { selectedApp = $0 },
-										onInstallTap: { viewModel.enqueueOrStartInstall(app: $0) }
-									)
-								}
 							} else if resolvedStyle == "collage" || (resolvedStyle == nil && index % 3 == 2) {
 								TodayCollageHeroCard(
 									app: app,
@@ -4378,21 +4533,12 @@ struct RoomTodayView: View {
 									onOpenDetail: { selectedApp = app },
 									onInstallTap: { viewModel.enqueueOrStartInstall(app: app) }
 								)
-							} else if resolvedStyle == nil && index == 5 && !curatedGamesMiniList.isEmpty {
+							} else if resolvedStyle == nil && index == 5 {
 								TodayCompactBannerCard(
 									app: app,
 									viewModel: viewModel,
 									onOpenDetail: { selectedApp = app },
 									onInstallTap: { viewModel.enqueueOrStartInstall(app: app) }
-								)
-
-								TodayCuratedListCard(
-									eyebrow: "اختيارات الألعاب",
-									title: "ألعاب معدّلة ننصح بها",
-									apps: curatedGamesMiniList,
-									viewModel: viewModel,
-									onOpenDetail: { selectedApp = $0 },
-									onInstallTap: { viewModel.enqueueOrStartInstall(app: $0) }
 								)
 							} else {
 								TodayVisualCard(
@@ -4402,6 +4548,55 @@ struct RoomTodayView: View {
 									onOpenDetail: { selectedApp = app },
 									onInstallTap: { viewModel.enqueueOrStartInstall(app: app) }
 								)
+							}
+
+							// عرض مجموعات القوائم المختارة (المفضلة لدينا / اختيارات الألعاب / أي قائمة مضافة من لوحة التحكم)
+							if index == 1, collections.indices.contains(0) {
+								let col = collections[0]
+								let resolved = viewModel.resolvedApps(for: col)
+								if !resolved.isEmpty {
+									TodayCuratedListCard(
+										eyebrow: col.eyebrow,
+										title: col.title,
+										apps: Array(resolved.prefix(5)),
+										totalCount: resolved.count,
+										viewModel: viewModel,
+										onOpenCollection: { selectedCollection = col },
+										onOpenDetail: { selectedApp = $0 },
+										onInstallTap: { viewModel.enqueueOrStartInstall(app: $0) }
+									)
+								}
+							} else if index == 5, collections.indices.contains(1) {
+								let col = collections[1]
+								let resolved = viewModel.resolvedApps(for: col)
+								if !resolved.isEmpty {
+									TodayCuratedListCard(
+										eyebrow: col.eyebrow,
+										title: col.title,
+										apps: Array(resolved.prefix(5)),
+										totalCount: resolved.count,
+										viewModel: viewModel,
+										onOpenCollection: { selectedCollection = col },
+										onOpenDetail: { selectedApp = $0 },
+										onInstallTap: { viewModel.enqueueOrStartInstall(app: $0) }
+									)
+								}
+							} else if index == 8 && collections.count > 2 {
+								ForEach(collections.dropFirst(2)) { col in
+									let resolved = viewModel.resolvedApps(for: col)
+									if !resolved.isEmpty {
+										TodayCuratedListCard(
+											eyebrow: col.eyebrow,
+											title: col.title,
+											apps: Array(resolved.prefix(5)),
+											totalCount: resolved.count,
+											viewModel: viewModel,
+											onOpenCollection: { selectedCollection = col },
+											onOpenDetail: { selectedApp = $0 },
+											onInstallTap: { viewModel.enqueueOrStartInstall(app: $0) }
+										)
+									}
+								}
 							}
 						}
 					}
@@ -4437,6 +4632,9 @@ struct RoomTodayView: View {
 		.environment(\.layoutDirection, .rightToLeft)
 		.sheet(item: $selectedApp) { app in
 			RoomAppDetailView(app: app, viewModel: viewModel)
+		}
+		.sheet(item: $selectedCollection) { col in
+			RoomTodayCollectionSheet(collection: col, viewModel: viewModel)
 		}
 		.sheet(isPresented: $showNotifications) {
 			RoomNotificationCenterView(viewModel: viewModel)
@@ -4697,27 +4895,54 @@ struct TodayCompactBannerCard: View {
 	}
 }
 
-// MARK: - بطاقة القائمة المختارة التفاعلية (المفضلة لدينا / تطبيقات مستقلة نستمتع بها)
+// MARK: - بطاقة القائمة المختارة التفاعلية (قابلة للضغط لفتح جميع التطبيقات والألعاب بداخلها)
 struct TodayCuratedListCard: View {
 	let eyebrow: String
 	let title: String
 	let apps: [RoomStoreApp]
+	var totalCount: Int = 0
 	@ObservedObject var viewModel: RoomStoreViewModel
+	var onOpenCollection: () -> Void
 	var onOpenDetail: (RoomStoreApp) -> Void
 	var onInstallTap: (RoomStoreApp) -> Void
 
 	var body: some View {
 		VStack(alignment: .leading, spacing: 14) {
-			VStack(alignment: .leading, spacing: 4) {
-				Text(eyebrow)
-					.font(.system(size: 13, weight: .semibold))
-					.foregroundStyle(Color.white.opacity(0.58))
+			// عنوان البطاقة القابل للضغط لفتح القائمة الكاملة
+			Button {
+				UIImpactFeedbackGenerator(style: .light).impactOccurred()
+				onOpenCollection()
+			} label: {
+				HStack(alignment: .center, spacing: 10) {
+					VStack(alignment: .leading, spacing: 4) {
+						Text(eyebrow)
+							.font(.system(size: 13, weight: .semibold))
+							.foregroundStyle(Color.white.opacity(0.58))
 
-				Text(title)
-					.font(.system(size: 22, weight: .heavy))
-					.foregroundStyle(.white)
-					.lineLimit(2)
+						Text(title)
+							.font(.system(size: 22, weight: .heavy))
+							.foregroundStyle(.white)
+							.lineLimit(2)
+							.multilineTextAlignment(.leading)
+					}
+
+					Spacer(minLength: 6)
+
+					HStack(spacing: 4) {
+						Text("عرض الكل")
+							.font(.system(size: 12.5, weight: .bold))
+						Image(systemName: "chevron.left")
+							.font(.system(size: 11, weight: .bold))
+					}
+					.foregroundStyle(Color(red: 0.22, green: 0.68, blue: 1.0))
+					.padding(.horizontal, 11)
+					.padding(.vertical, 6)
+					.background(Color(red: 0.22, green: 0.68, blue: 1.0).opacity(0.14))
+					.clipShape(Capsule())
+				}
+				.contentShape(Rectangle())
 			}
+			.buttonStyle(.plain)
 
 			VStack(spacing: 12) {
 				ForEach(Array(apps.enumerated()), id: \.element.id) { idx, app in
@@ -4761,6 +4986,29 @@ struct TodayCuratedListCard: View {
 					}
 				}
 			}
+
+			if totalCount > apps.count {
+				Button {
+					UIImpactFeedbackGenerator(style: .light).impactOccurred()
+					onOpenCollection()
+				} label: {
+					HStack {
+						Spacer()
+						Text("عرض جميع التطبيقات والألعاب (\(totalCount))")
+							.font(.system(size: 13, weight: .bold))
+							.foregroundStyle(Color(red: 0.22, green: 0.68, blue: 1.0))
+						Image(systemName: "chevron.left")
+							.font(.system(size: 11, weight: .bold))
+							.foregroundStyle(Color(red: 0.22, green: 0.68, blue: 1.0))
+						Spacer()
+					}
+					.padding(.vertical, 10)
+					.background(Color.white.opacity(0.06))
+					.clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+				}
+				.buttonStyle(.plain)
+				.padding(.top, 2)
+			}
 		}
 		.padding(18)
 		.background(Color(white: 0.09))
@@ -4769,6 +5017,168 @@ struct TodayCuratedListCard: View {
 			RoundedRectangle(cornerRadius: 24, style: .continuous)
 				.stroke(Color.white.opacity(0.09), lineWidth: 0.8)
 		)
+	}
+}
+
+// MARK: - صفحة المجموعة الكاملة (تفتح عند الضغط على "تطبيقات مستقلة نستمتع بها" أو أي قائمة من لوحة التحكم)
+struct RoomTodayCollectionSheet: View {
+	let collection: RoomTodayCollection
+	@ObservedObject var viewModel: RoomStoreViewModel
+
+	@Environment(\.dismiss) private var dismiss
+	@State private var searchText = ""
+	@State private var selectedApp: RoomStoreApp? = nil
+
+	private var allCollectionApps: [RoomStoreApp] {
+		viewModel.resolvedApps(for: collection)
+	}
+
+	private var filteredApps: [RoomStoreApp] {
+		let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !q.isEmpty else { return allCollectionApps }
+		return allCollectionApps.filter {
+			$0.name.localizedCaseInsensitiveContains(q) || $0.subtitle.localizedCaseInsensitiveContains(q)
+		}
+	}
+
+	var body: some View {
+		NavigationStack {
+			ZStack {
+				Color.black.ignoresSafeArea()
+
+				ScrollView(showsIndicators: false) {
+					VStack(alignment: .leading, spacing: 16) {
+						VStack(alignment: .leading, spacing: 6) {
+							Text(collection.eyebrow)
+								.font(.caption.bold())
+								.foregroundStyle(Color(red: 0.22, green: 0.68, blue: 1.0))
+
+							Text(collection.title)
+								.font(.system(size: 26, weight: .heavy))
+								.foregroundStyle(.white)
+
+							if let sub = collection.subtitle, !sub.isEmpty {
+								Text(sub)
+									.font(.subheadline)
+									.foregroundStyle(Color.white.opacity(0.68))
+							}
+
+							RoomCountBadge(count: allCollectionApps.count, label: "تطبيق ولعبة")
+								.padding(.top, 4)
+						}
+						.padding(.horizontal, 16)
+						.padding(.top, 6)
+
+						if allCollectionApps.count > 6 {
+							HStack(spacing: 8) {
+								Image(systemName: "magnifyingglass")
+									.foregroundStyle(.gray)
+								TextField("ابحث داخل القائمة...", text: $searchText)
+									.foregroundStyle(.white)
+								if !searchText.isEmpty {
+									Button {
+										searchText = ""
+									} label: {
+										Image(systemName: "xmark.circle.fill")
+											.foregroundStyle(.gray)
+									}
+									.buttonStyle(.plain)
+								}
+							}
+							.padding(.horizontal, 14)
+							.padding(.vertical, 10)
+							.background(Color(white: 0.13))
+							.clipShape(Capsule())
+							.padding(.horizontal, 16)
+						}
+
+						if filteredApps.isEmpty {
+							VStack(spacing: 10) {
+								Image(systemName: "tray")
+									.font(.largeTitle)
+									.foregroundStyle(.gray)
+								Text("لا توجد تطبيقات مطابقة")
+									.foregroundStyle(.gray)
+							}
+							.frame(maxWidth: .infinity)
+							.padding(.top, 50)
+						} else {
+							LazyVStack(spacing: 12) {
+								ForEach(filteredApps) { app in
+									HStack(spacing: 12) {
+										RoomAppIconView(urlString: app.iconURL, size: 56, radius: 14)
+											.overlay(
+												RoundedRectangle(cornerRadius: 14, style: .continuous)
+													.stroke(Color.white.opacity(0.10), lineWidth: 0.7)
+											)
+
+										VStack(alignment: .leading, spacing: 3) {
+											Text(app.name)
+												.font(.system(size: 16, weight: .bold))
+												.foregroundStyle(.white)
+												.lineLimit(1)
+
+											Text("\(app.category == "games" ? "ألعاب" : "تطبيقات") • \(app.version) • \(app.size)")
+												.font(.caption)
+												.foregroundStyle(.gray)
+												.lineLimit(1)
+
+											Text(app.subtitle)
+												.font(.caption2)
+												.foregroundStyle(Color.white.opacity(0.62))
+												.lineLimit(1)
+										}
+
+										Spacer(minLength: 6)
+
+										Button {
+											viewModel.enqueueOrStartInstall(app: app)
+										} label: {
+											RoomBluePillInstallLabel(app: app, viewModel: viewModel)
+										}
+										.buttonStyle(.plain)
+									}
+									.padding(12)
+									.background(Color(white: 0.10))
+									.clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+									.overlay(
+										RoundedRectangle(cornerRadius: 18, style: .continuous)
+											.stroke(Color.white.opacity(0.08), lineWidth: 0.7)
+									)
+									.contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+									.onTapGesture {
+										selectedApp = app
+									}
+								}
+							}
+							.padding(.horizontal, 16)
+						}
+					}
+					.padding(.bottom, 36)
+				}
+			}
+			.toolbar {
+				ToolbarItem(placement: .topBarLeading) {
+					Button {
+						dismiss()
+					} label: {
+						Circle()
+							.fill(Color(white: 0.16))
+							.frame(width: 34, height: 34)
+							.overlay(
+								Image(systemName: "xmark")
+									.font(.caption.bold())
+									.foregroundStyle(.white)
+							)
+					}
+				}
+			}
+		}
+		.sheet(item: $selectedApp) { app in
+			RoomAppDetailView(app: app, viewModel: viewModel)
+		}
+		.environment(\.layoutDirection, .rightToLeft)
+		.preferredColorScheme(.dark)
 	}
 }
 
@@ -5268,6 +5678,9 @@ struct RoomAppsView: View {
 		.sheet(item: $selectedApp) { app in
 			RoomAppDetailView(app: app, viewModel: viewModel)
 		}
+		.sheet(item: $selectedCollection) { col in
+			RoomTodayCollectionSheet(collection: col, viewModel: viewModel)
+		}
 		.sheet(isPresented: $showNotifications) {
 			RoomNotificationCenterView(viewModel: viewModel)
 		}
@@ -5376,6 +5789,9 @@ struct RoomGamesView: View {
 		.environment(\.layoutDirection, .rightToLeft)
 		.sheet(item: $selectedApp) { app in
 			RoomAppDetailView(app: app, viewModel: viewModel)
+		}
+		.sheet(item: $selectedCollection) { col in
+			RoomTodayCollectionSheet(collection: col, viewModel: viewModel)
 		}
 		.sheet(isPresented: $showNotifications) {
 			RoomNotificationCenterView(viewModel: viewModel)
@@ -5905,6 +6321,9 @@ struct RoomSearchView: View {
 		}
 		.sheet(item: $selectedApp) { app in
 			RoomAppDetailView(app: app, viewModel: viewModel)
+		}
+		.sheet(item: $selectedCollection) { col in
+			RoomTodayCollectionSheet(collection: col, viewModel: viewModel)
 		}
 		.sheet(isPresented: $showNotifications) {
 			RoomNotificationCenterView(viewModel: viewModel)
