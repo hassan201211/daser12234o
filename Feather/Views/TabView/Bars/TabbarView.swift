@@ -261,6 +261,7 @@ struct TabbarView: View {
 
 	@ObservedObject private var roomStoreVM = RoomStoreViewModel.shared
 	@State private var showInstallQueueSheet = false
+	@State private var isKeyboardVisible = false
 	@AppStorage("Room.hasCompletedOnboarding") private var hasCompletedOnboarding: Bool = true
 
 	@Environment(\.managedObjectContext) private var viewContext
@@ -318,7 +319,7 @@ struct TabbarView: View {
 				.allowsHitTesting(false)
 			}
 
-			if hasCompletedOnboarding && !roomStoreVM.isMandatoryStoreUpdateActive {
+			if hasCompletedOnboarding && !roomStoreVM.isMandatoryStoreUpdateActive && !isKeyboardVisible {
 				VStack(spacing: 10) {
 					if roomStoreVM.installStage != .idle,
 					   let activeApp = roomStoreVM.activeApp {
@@ -343,6 +344,8 @@ struct TabbarView: View {
 					.padding(.horizontal, 14)
 					.padding(.bottom, 6)
 				}
+				.ignoresSafeArea(.keyboard, edges: .bottom)
+				.transition(.move(edge: .bottom).combined(with: .opacity))
 				.zIndex(50)
 			}
 
@@ -369,6 +372,13 @@ struct TabbarView: View {
 		}
 		.animation(.spring(response: 0.35, dampingFraction: 0.85), value: roomStoreVM.installStage)
 		.animation(.easeInOut(duration: 0.25), value: roomStoreVM.availableStoreUpdate)
+		.animation(.easeInOut(duration: 0.18), value: isKeyboardVisible)
+		.onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+			isKeyboardVisible = true
+		}
+		.onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+			isKeyboardVisible = false
+		}
 		.task {
 			Self.applyOptimalInstallDefaults()
 			Task {
@@ -1624,8 +1634,8 @@ struct RoomSourcesAndLibraryView: View {
 	var body: some View {
 		VStack(spacing: 0) {
 			HStack(spacing: 10) {
-				// شريط التبويب الثلاثي: المصادر | المكتبة | التحديثات
-				HStack(spacing: 4) {
+				// شريط التبويب الثلاثي المدمج: المصادر | المكتبة | التحديثات
+				HStack(spacing: 3) {
 					ForEach(segmentItems, id: \.tag) { item in
 						let isActive = (selectedSection == item.tag)
 						Button {
@@ -1634,37 +1644,39 @@ struct RoomSourcesAndLibraryView: View {
 								selectedSection = item.tag
 							}
 						} label: {
-							ZStack {
+							HStack(spacing: 4) {
+								Text(item.title)
+									.font(.system(size: 13, weight: isActive ? .bold : .semibold))
+									.foregroundStyle(isActive ? .white : Color.white.opacity(0.68))
+									.lineLimit(1)
+									.minimumScaleFactor(0.85)
+
+								if item.tag == 2 && updatesCount > 0 {
+									Text("\(min(updatesCount, 99))")
+										.font(.system(size: 10, weight: .bold))
+										.foregroundStyle(.white)
+										.padding(.horizontal, 5)
+										.frame(minWidth: 16, minHeight: 16)
+										.background(Color(red: 0.14, green: 0.56, blue: 1.0))
+										.clipShape(Capsule())
+								}
+							}
+							.frame(maxWidth: .infinity)
+							.frame(height: 34)
+							.background {
 								if isActive {
 									Capsule(style: .continuous)
 										.fill(Color(white: 0.26))
 										.matchedGeometryEffect(id: "room_sources_seg", in: segNS)
 								}
-								HStack(spacing: 4) {
-									Text(item.title)
-										.font(.system(size: 13, weight: isActive ? .bold : .semibold))
-										.foregroundStyle(isActive ? .white : Color.white.opacity(0.68))
-										.lineLimit(1)
-
-									if item.tag == 2 && updatesCount > 0 {
-										Text("\(min(updatesCount, 99))")
-											.font(.system(size: 10, weight: .bold))
-											.foregroundStyle(.white)
-											.padding(.horizontal, 5)
-											.frame(minWidth: 16, minHeight: 16)
-											.background(Color(red: 0.14, green: 0.56, blue: 1.0))
-											.clipShape(Capsule())
-									}
-								}
-								.padding(.vertical, 8)
-								.padding(.horizontal, 6)
-								.frame(maxWidth: .infinity)
 							}
+							.contentShape(Capsule())
 						}
 						.buttonStyle(.plain)
 					}
 				}
-				.padding(4)
+				.padding(3)
+				.frame(height: 40)
 				.background(Color(white: 0.13))
 				.clipShape(Capsule())
 				.overlay(
@@ -2002,6 +2014,8 @@ struct RoomStoreApp: Identifiable, Codable, Hashable, Sendable {
 	let bannerURL: String?
 	let screenshotURLs: [String]
 	let downloadURL: String
+	let cardStyle: String?
+	let badgeText: String?
 
 	enum CodingKeys: String, CodingKey {
 		case name, title, subtitle, type, bundleID, bundleIdentifier, bundle_id
@@ -2010,7 +2024,8 @@ struct RoomStoreApp: Identifiable, Codable, Hashable, Sendable {
 		case icon, iconURL, icon_url
 		case banner, bannerURL, banner_url, image, video, videoURL, video_url
 		case screenshotURLs, screenshots, screenshot, images, previews
-		case category, subCategory, sub_category, badge
+		case category, subCategory, sub_category, badge, tag, label
+		case cardStyle, card_style, style
 	}
 
 	init(
@@ -2033,7 +2048,9 @@ struct RoomStoreApp: Identifiable, Codable, Hashable, Sendable {
 		iconURL: String,
 		bannerURL: String? = nil,
 		screenshotURLs: [String] = [],
-		downloadURL: String
+		downloadURL: String,
+		cardStyle: String? = nil,
+		badgeText: String? = nil
 	) {
 		self.id = id
 		self.name = name
@@ -2055,6 +2072,8 @@ struct RoomStoreApp: Identifiable, Codable, Hashable, Sendable {
 		self.bannerURL = bannerURL
 		self.screenshotURLs = screenshotURLs
 		self.downloadURL = downloadURL
+		self.cardStyle = cardStyle
+		self.badgeText = badgeText
 	}
 
 	private static func localizeModDescription(_ raw: String) -> String {
@@ -2202,10 +2221,18 @@ struct RoomStoreApp: Identifiable, Codable, Hashable, Sendable {
 
 		let customCardTitle = (try? c.decode(String.self, forKey: .title))?.trimmingCharacters(in: .whitespacesAndNewlines)
 		let customCardSub = (try? c.decode(String.self, forKey: .subtitle))?.trimmingCharacters(in: .whitespacesAndNewlines)
+		let decodedStyle = ((try? c.decode(String.self, forKey: .cardStyle))
+			?? (try? c.decode(String.self, forKey: .card_style))
+			?? (try? c.decode(String.self, forKey: .style)))?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+		let decodedBadge = ((try? c.decode(String.self, forKey: .badge))
+			?? (try? c.decode(String.self, forKey: .tag))
+			?? (try? c.decode(String.self, forKey: .label)))?.trimmingCharacters(in: .whitespacesAndNewlines)
 
 		self.featured = nil
 		self.featuredTitle = (customCardTitle?.isEmpty == false) ? customCardTitle : resolvedName
 		self.featuredSubtitle = (customCardSub?.isEmpty == false) ? customCardSub : arabicDesc
+		self.cardStyle = (decodedStyle?.isEmpty == false) ? decodedStyle : nil
+		self.badgeText = (decodedBadge?.isEmpty == false) ? decodedBadge : nil
 		self.minIOS = "iOS 15.0+"
 		self.downloads = "1.2K"
 		self.languages = "متعدد اللغات"
@@ -2222,6 +2249,8 @@ struct RoomStoreApp: Identifiable, Codable, Hashable, Sendable {
 		try c.encodeIfPresent(bannerURL, forKey: .bannerURL)
 		try c.encode(screenshotURLs, forKey: .screenshotURLs)
 		try c.encode(downloadURL, forKey: .downloadURL)
+		try c.encodeIfPresent(cardStyle, forKey: .cardStyle)
+		try c.encodeIfPresent(badgeText, forKey: .badge)
 	}
 
 	var hasDistinctBanner: Bool {
@@ -4247,17 +4276,6 @@ struct RoomTodayView: View {
 	@State private var showNotifications = false
 	@State private var visibleCardCount: Int = 8
 
-	private static let arabicDateFormatter: DateFormatter = {
-		let f = DateFormatter()
-		f.locale = Locale(identifier: "ar")
-		f.dateFormat = "EEEE، d MMMM"
-		return f
-	}()
-
-	private var todayDateString: String {
-		Self.arabicDateFormatter.string(from: Date())
-	}
-
 	private var curatedTodayApps: [RoomStoreApp] {
 		var list = viewModel.todayFeatured
 		if list.count < 18 && !viewModel.allApps.isEmpty {
@@ -4288,18 +4306,12 @@ struct RoomTodayView: View {
 			VStack(alignment: .leading, spacing: 18) {
 				HStack(alignment: .center, spacing: 10) {
 					VStack(alignment: .leading, spacing: 4) {
-						Text(todayDateString)
-							.font(.system(size: 13, weight: .semibold))
-							.foregroundStyle(Color.white.opacity(0.55))
+						Text("اليوم")
+							.font(.system(size: 34, weight: .heavy))
+							.foregroundStyle(.white)
 
-						HStack(spacing: 10) {
-							Text("اليوم")
-								.font(.system(size: 34, weight: .heavy))
-								.foregroundStyle(.white)
-
-							if !viewModel.allApps.isEmpty {
-								RoomCountBadge(count: viewModel.allApps.count, label: "تطبيق ولعبة")
-							}
+						if !viewModel.allApps.isEmpty {
+							RoomCountBadge(count: viewModel.allApps.count, label: "تطبيق ولعبة")
 						}
 					}
 
@@ -4333,12 +4345,14 @@ struct RoomTodayView: View {
 					.padding(.horizontal, 16)
 				}
 
-				// 3) البطاقات التفاعلية المتنوعة مع تحميل تدريجي خفيف
+				// 3) البطاقات التفاعلية المتنوعة مع تحميل تدريجي خفيف + احترام نوع البطاقة من لوحة التحكم
 				let cards = curatedTodayApps
 				LazyVStack(spacing: 18) {
 					ForEach(Array(cards.prefix(visibleCardCount).enumerated()), id: \.element.id) { index, app in
+						let resolvedStyle = app.cardStyle
+						let resolvedBadge = app.badgeText ?? (index == 0 ? "تحديث جديد" : "متوفر الآن")
 						Group {
-							if index == 1 {
+							if resolvedStyle == "compact" || (resolvedStyle == nil && index == 1) {
 								TodayCompactBannerCard(
 									app: app,
 									viewModel: viewModel,
@@ -4346,7 +4360,7 @@ struct RoomTodayView: View {
 									onInstallTap: { viewModel.enqueueOrStartInstall(app: app) }
 								)
 
-								if !curatedMiniListApps.isEmpty {
+								if index == 1 && !curatedMiniListApps.isEmpty {
 									TodayCuratedListCard(
 										eyebrow: "المفضلة لدينا",
 										title: "تطبيقات مستقلة نستمتع بها",
@@ -4356,7 +4370,15 @@ struct RoomTodayView: View {
 										onInstallTap: { viewModel.enqueueOrStartInstall(app: $0) }
 									)
 								}
-							} else if index == 5 && !curatedGamesMiniList.isEmpty {
+							} else if resolvedStyle == "collage" || (resolvedStyle == nil && index % 3 == 2) {
+								TodayCollageHeroCard(
+									app: app,
+									badge: app.badgeText ?? "حصري",
+									viewModel: viewModel,
+									onOpenDetail: { selectedApp = app },
+									onInstallTap: { viewModel.enqueueOrStartInstall(app: app) }
+								)
+							} else if resolvedStyle == nil && index == 5 && !curatedGamesMiniList.isEmpty {
 								TodayCompactBannerCard(
 									app: app,
 									viewModel: viewModel,
@@ -4372,18 +4394,10 @@ struct RoomTodayView: View {
 									onOpenDetail: { selectedApp = $0 },
 									onInstallTap: { viewModel.enqueueOrStartInstall(app: $0) }
 								)
-							} else if index % 3 == 2 {
-								TodayCollageHeroCard(
-									app: app,
-									badge: "حصري",
-									viewModel: viewModel,
-									onOpenDetail: { selectedApp = app },
-									onInstallTap: { viewModel.enqueueOrStartInstall(app: app) }
-								)
 							} else {
 								TodayVisualCard(
 									app: app,
-									badgeText: index == 0 ? "تحديث جديد" : "متوفر الآن",
+									badgeText: resolvedBadge,
 									viewModel: viewModel,
 									onOpenDetail: { selectedApp = app },
 									onInstallTap: { viewModel.enqueueOrStartInstall(app: app) }
