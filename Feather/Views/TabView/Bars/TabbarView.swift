@@ -12,6 +12,7 @@ import CoreData
 import UserNotifications
 import PhotosUI
 import AVFoundation
+import ImageIO
 import NimbleViews
 import IDeviceSwift
 
@@ -155,61 +156,204 @@ final class RoomImageCache: @unchecked Sendable {
 	static let shared = RoomImageCache()
 	private let cache = NSCache<NSString, UIImage>()
 	private let session: URLSession
+	private let lookupLock = NSLock()
+	private var resolvedIconURLs: [String: String] = [:]
+	private var failedLookupKeys = Set<String>()
+	private let fallbackStorageKey = "Room.iTunesFallbackIconURLsV1"
 
 	private init() {
-		cache.countLimit = 400
-		cache.totalCostLimit = 100 * 1024 * 1024
+		cache.countLimit = 450
+		cache.totalCostLimit = 80 * 1024 * 1024
 
 		let diskCache = URLCache(
-			memoryCapacity: 50 * 1024 * 1024,
+			memoryCapacity: 30 * 1024 * 1024,
 			diskCapacity: 150 * 1024 * 1024,
 			diskPath: "RoomIconDiskCache"
 		)
 		let config = URLSessionConfiguration.default
 		config.urlCache = diskCache
 		config.requestCachePolicy = .returnCacheDataElseLoad
-		config.httpMaximumConnectionsPerHost = 16
-		config.timeoutIntervalForRequest = 15
+		config.httpMaximumConnectionsPerHost = 12
+		config.timeoutIntervalForRequest = 12
 		self.session = URLSession(configuration: config)
+
+		if let saved = UserDefaults.standard.dictionary(forKey: fallbackStorageKey) as? [String: String] {
+			self.resolvedIconURLs = saved
+		}
 	}
 
-	func cachedImage(for key: String) -> UIImage? {
+	private func cacheKey(for urlString: String, maxPixelSize: Int) -> NSString {
+		"\(urlString)#\(maxPixelSize)" as NSString
+	}
+
+	func cachedImage(for key: String, maxPixelSize: Int = 200) -> UIImage? {
 		let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
 		guard !trimmed.isEmpty else { return nil }
-		return cache.object(forKey: trimmed as NSString)
+		return cache.object(forKey: cacheKey(for: trimmed, maxPixelSize: maxPixelSize))
 	}
 
-	func loadImage(from urlString: String) async -> UIImage? {
+	func cachedFallbackIconURL(appName: String, bundleId: String) -> String? {
+		let key = lookupCacheKey(appName: appName, bundleId: bundleId)
+		guard !key.isEmpty else { return nil }
+		lookupLock.lock()
+		defer { lookupLock.unlock() }
+		return resolvedIconURLs[key]
+	}
+
+	private func lookupCacheKey(appName: String, bundleId: String) -> String {
+		let b = bundleId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+		if !b.isEmpty && !b.hasPrefix("com.room.") {
+			return "b:\(b)"
+		}
+		let n = appName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+		return n.isEmpty ? "" : "n:\(n)"
+	}
+
+	private static func downsample(data: Data, maxPixelSize: Int) -> UIImage? {
+		let sourceOpts = [kCGImageSourceShouldCache: false] as CFDictionary
+		guard let source = CGImageSourceCreateWithData(data as CFData, sourceOpts) else {
+			return UIImage(data: data)
+		}
+		let thumbOpts: [CFString: Any] = [
+			kCGImageSourceCreateThumbnailFromImageAlways: true,
+			kCGImageSourceShouldCacheImmediately: true,
+			kCGImageSourceCreateThumbnailWithTransform: true,
+			kCGImageSourceThumbnailMaxPixelSize: max(48, maxPixelSize)
+		]
+		guard let cgImg = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOpts as CFDictionary) else {
+			return UIImage(data: data)
+		}
+		return UIImage(cgImage: cgImg)
+	}
+
+	func loadImage(from urlString: String, maxPixelSize: Int = 200) async -> UIImage? {
 		let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
 		guard !trimmed.isEmpty else { return nil }
-		if let existing = cache.object(forKey: trimmed as NSString) {
+		let key = cacheKey(for: trimmed, maxPixelSize: maxPixelSize)
+		if let existing = cache.object(forKey: key) {
 			return existing
 		}
-		guard let url = URL(string: trimmed) else { return nil }
 
-		do {
-			var req = URLRequest(url: url)
-			req.cachePolicy = .returnCacheDataElseLoad
-			let (data, _) = try await session.data(for: req)
-			if Task.isCancelled { return nil }
-			guard let img = UIImage(data: data) else { return nil }
-			let cost = Int(img.size.width * img.size.height * img.scale * img.scale * 4)
-			cache.setObject(img, forKey: trimmed as NSString, cost: cost)
-			return img
-		} catch {
+		// محاولة HTTPS أولاً إذا كان الرابط HTTP ثم الرجوع للرابط الأصلي
+		var candidateURLs: [URL] = []
+		if trimmed.lowercased().hasPrefix("http://"),
+		   let httpsURL = URL(string: "https://" + trimmed.dropFirst(7)) {
+			candidateURLs.append(httpsURL)
+		}
+		if let directURL = URL(string: trimmed) {
+			candidateURLs.append(directURL)
+		} else if let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+				  let encodedURL = URL(string: encoded) {
+			candidateURLs.append(encodedURL)
+		}
+
+		for url in candidateURLs {
+			do {
+				var req = URLRequest(url: url)
+				req.cachePolicy = .returnCacheDataElseLoad
+				let (data, response) = try await session.data(for: req)
+				if Task.isCancelled { return nil }
+				if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+					continue
+				}
+				guard !data.isEmpty else { continue }
+				let decoded = await Task.detached(priority: .userInitiated) {
+					Self.downsample(data: data, maxPixelSize: maxPixelSize)
+				}.value
+				if let img = decoded {
+					let cost = Int(img.size.width * img.size.height * 4)
+					cache.setObject(img, forKey: key, cost: cost)
+					return img
+				}
+			} catch {
+				if Task.isCancelled { return nil }
+			}
+		}
+		return nil
+	}
+
+	// استرجاع أيقونة التطبيق الرسمية من App Store تلقائياً في حال كانت صورة التطبيق فارغة أو معطوبة في السورس
+	func loadFallbackAppIcon(appName: String, bundleId: String, maxPixelSize: Int = 180) async -> UIImage? {
+		let key = lookupCacheKey(appName: appName, bundleId: bundleId)
+		guard !key.isEmpty else { return nil }
+
+		lookupLock.lock()
+		if let cachedURL = resolvedIconURLs[key] {
+			lookupLock.unlock()
+			return await loadImage(from: cachedURL, maxPixelSize: maxPixelSize)
+		}
+		if failedLookupKeys.contains(key) {
+			lookupLock.unlock()
+			return nil
+		}
+		lookupLock.unlock()
+
+		struct ITunesIconResp: Decodable {
+			struct Item: Decodable {
+				let artworkUrl512: String?
+				let artworkUrl100: String?
+			}
+			let results: [Item]
+		}
+
+		var foundIconURL: String? = nil
+
+		let cleanBundle = bundleId.trimmingCharacters(in: .whitespacesAndNewlines)
+		if !cleanBundle.isEmpty && !cleanBundle.lowercased().hasPrefix("com.room."),
+		   let encB = cleanBundle.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+		   let url = URL(string: "https://itunes.apple.com/lookup?bundleId=\(encB)") {
+			if let (data, _) = try? await session.data(from: url),
+			   let decoded = try? JSONDecoder().decode(ITunesIconResp.self, from: data),
+			   let first = decoded.results.first {
+				foundIconURL = first.artworkUrl512 ?? first.artworkUrl100
+			}
+		}
+
+		if foundIconURL == nil {
+			// تنظيف الاسم من الإضافات مثل (Roblox) أو ++ لتحسين دقة إيجاد الأيقونة
+			let cleanedName = appName
+				.replacingOccurrences(of: "++", with: "")
+				.replacingOccurrences(of: "Plus", with: "", options: .caseInsensitive)
+				.replacingOccurrences(of: "Pro", with: "", options: .caseInsensitive)
+				.trimmingCharacters(in: .whitespacesAndNewlines)
+			let queryTerm = cleanedName.isEmpty ? appName : cleanedName
+			if !queryTerm.isEmpty,
+			   let encN = queryTerm.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+			   let url = URL(string: "https://itunes.apple.com/search?term=\(encN)&entity=software&limit=1") {
+				if let (data, _) = try? await session.data(from: url),
+				   let decoded = try? JSONDecoder().decode(ITunesIconResp.self, from: data),
+				   let first = decoded.results.first {
+					foundIconURL = first.artworkUrl512 ?? first.artworkUrl100
+				}
+			}
+		}
+
+		if let iconURL = foundIconURL?.replacingOccurrences(of: "http://", with: "https://"), !iconURL.isEmpty {
+			lookupLock.lock()
+			resolvedIconURLs[key] = iconURL
+			let snapshot = resolvedIconURLs
+			lookupLock.unlock()
+			if snapshot.count <= 800 {
+				UserDefaults.standard.set(snapshot, forKey: fallbackStorageKey)
+			}
+			return await loadImage(from: iconURL, maxPixelSize: maxPixelSize)
+		} else {
+			lookupLock.lock()
+			failedLookupKeys.insert(key)
+			lookupLock.unlock()
 			return nil
 		}
 	}
 
-	// تحميل مسبق لأول التطبيقات بالخلفية حتى تفتح الصور فوراً بدون انتظار
-	func prefetch(urls: [String]) {
-		let unique = Array(Set(urls.filter { !$0.isEmpty && cachedImage(for: $0) == nil }).prefix(50))
+	// تحميل مسبق خفيف لأول التطبيقات بالخلفية بدون استهلاك رام أو تعليق
+	func prefetch(urls: [String], maxPixelSize: Int = 180) {
+		let unique = Array(Set(urls.filter { !$0.isEmpty && cachedImage(for: $0, maxPixelSize: maxPixelSize) == nil }).prefix(20))
 		guard !unique.isEmpty else { return }
 		Task.detached(priority: .utility) {
 			await withTaskGroup(of: Void.self) { group in
 				for urlStr in unique {
 					group.addTask {
-						_ = await RoomImageCache.shared.loadImage(from: urlStr)
+						_ = await RoomImageCache.shared.loadImage(from: urlStr, maxPixelSize: maxPixelSize)
 					}
 				}
 			}
@@ -267,6 +411,7 @@ struct TabbarView: View {
 
 	@Environment(\.managedObjectContext) private var viewContext
 	@Environment(\.scenePhase) private var scenePhase
+	@Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
 	@FetchRequest(
 		entity: Signed.entity(),
@@ -342,9 +487,11 @@ struct TabbarView: View {
 						selectedTab: $selectedTab,
 						updatesCount: roomStoreVM.availableAppUpdates.count
 					)
+					.frame(maxWidth: horizontalSizeClass == .regular ? 520 : .infinity)
 					.padding(.horizontal, 14)
 					.padding(.bottom, 6)
 				}
+				.frame(maxWidth: .infinity)
 				.ignoresSafeArea(.keyboard, edges: .bottom)
 				.transition(.move(edge: .bottom).combined(with: .opacity))
 				.zIndex(50)
@@ -3174,35 +3321,41 @@ class RoomStoreViewModel: ObservableObject {
 
 	private func startPeriodicRotationTimer() {
 		rotationTimer?.invalidate()
-		rotationTimer = Timer.scheduledTimer(withTimeInterval: 35.0, repeats: true) { [weak self] _ in
+		rotationTimer = Timer.scheduledTimer(withTimeInterval: 45.0, repeats: true) { [weak self] _ in
 			Task { @MainActor in
-				self?.rotateAppsAndGamesOrder(stepCount: 3)
+				guard let self, self.installStage == .idle, !self.appsList.isEmpty else { return }
+				self.rotateAppsAndGamesOrder(stepCount: 3)
 			}
 		}
 	}
 
+	// تبديل فائق السرعة بدون لاك (يدوّر أول 150 عنصر فقط بعد المثبّتة من لوحة التحكم بدون نسخ 37,000 عنصر)
 	private func rotateSingleList(_ list: inout [RoomStoreApp], stepCount: Int) {
-		let pinned = list.filter { panelPinnedIDs.contains($0.id) }
-		var rest = list.filter { !panelPinnedIDs.contains($0.id) }
-		guard rest.count > 1 else {
-			list = pinned + rest
-			return
+		guard list.count > 2 else { return }
+		let windowEnd = min(list.count, 150)
+		var pinnedCount = 0
+		while pinnedCount < windowEnd && panelPinnedIDs.contains(list[pinnedCount].id) {
+			pinnedCount += 1
 		}
-		let moves = min(max(1, stepCount), rest.count - 1)
-		for _ in 0..<moves {
-			let lastItem = rest.removeLast()
-			rest.insert(lastItem, at: 0)
-		}
-		list = pinned + rest
+		let sliceCount = windowEnd - pinnedCount
+		guard sliceCount > 1 else { return }
+
+		let moves = min(max(1, stepCount), sliceCount - 1)
+		let splitIndex = windowEnd - moves
+		let movedToFront = Array(list[splitIndex..<windowEnd])
+		let shiftedBack = Array(list[pinnedCount..<splitIndex])
+		list.replaceSubrange(pinnedCount..<windowEnd, with: movedToFront + shiftedBack)
 	}
 
 	// تبديل أماكن التطبيقات والألعاب فقط مع إبقاء بطاقات «اليوم» ثابتة دون تغيير أفتاراتها
 	func rotateAppsAndGamesOrder(stepCount: Int = 3) {
 		rotateSingleList(&appsList, stepCount: stepCount)
 		rotateSingleList(&gamesList, stepCount: stepCount)
-		for (key, var bucket) in appsBySubCategory {
-			rotateSingleList(&bucket, stepCount: stepCount)
-			appsBySubCategory[key] = bucket
+		for key in appsBySubCategory.keys {
+			if var bucket = appsBySubCategory[key] {
+				rotateSingleList(&bucket, stepCount: stepCount)
+				appsBySubCategory[key] = bucket
+			}
 		}
 	}
 
@@ -4787,6 +4940,7 @@ private struct RoomInteractiveCardButtonStyle: ButtonStyle {
 // MARK: - واجهة اليوم التفاعلية (بطاقات متنوعة + شريط التحديث غير الإجباري + تحميل تدريجي سريع)
 struct RoomTodayView: View {
 	@ObservedObject var viewModel: RoomStoreViewModel
+	@Environment(\.horizontalSizeClass) private var horizontalSizeClass
 	@State private var selectedApp: RoomStoreApp? = nil
 	@State private var selectedCollection: RoomTodayCollection? = nil
 	@State private var showSettings = false
@@ -4968,6 +5122,8 @@ struct RoomTodayView: View {
 			}
 			.padding(.top, 4)
 			.padding(.bottom, viewModel.installStage != .idle ? 168 : 112)
+			.frame(maxWidth: horizontalSizeClass == .regular ? 820 : .infinity)
+			.frame(maxWidth: .infinity)
 		}
 		.refreshable {
 			viewModel.rotateAppsAndGamesOrder(stepCount: 5)
@@ -5113,19 +5269,18 @@ private struct RoomLoopingBannerVideoView: UIViewRepresentable {
 	}
 }
 
-// MARK: - خلفية حية تفاعلية لبطاقات اليوم (فيديو تلقائي أو حركة زوم ناعمة + خلفية تحميل بنفسجية أنيقة)
+// MARK: - خلفية بطاقات اليوم الخفيفة بدون لاك (فيديو تلقائي أو صورة مصغّرة سريعة)
 private struct RoomAnimatedTodayBackdrop: View {
 	let app: RoomStoreApp
 	let height: CGFloat
 	let blurredFallback: Bool
-	@State private var animateMotion = false
 
 	var body: some View {
 		ZStack {
 			LinearGradient(
 				colors: [
-					Color(red: 0.24, green: 0.23, blue: 0.48),
-					Color(red: 0.14, green: 0.15, blue: 0.30),
+					Color(red: 0.22, green: 0.21, blue: 0.44),
+					Color(red: 0.13, green: 0.14, blue: 0.28),
 					Color(white: 0.08)
 				],
 				startPoint: .topLeading,
@@ -5141,27 +5296,17 @@ private struct RoomAnimatedTodayBackdrop: View {
 				RoomCachedBackgroundView(urlString: banner, blurred: false)
 					.frame(height: height)
 					.frame(maxWidth: .infinity)
-					.scaleEffect(animateMotion ? 1.06 : 1.0)
-					.animation(.easeInOut(duration: 7.5).repeatForever(autoreverses: true), value: animateMotion)
 					.clipped()
 			} else {
 				RoomCachedBackgroundView(urlString: app.iconURL, blurred: blurredFallback)
 					.frame(height: height)
 					.frame(maxWidth: .infinity)
-					.scaleEffect(animateMotion ? 1.08 : 1.02)
-					.animation(.easeInOut(duration: 6.5).repeatForever(autoreverses: true), value: animateMotion)
 					.clipped()
 			}
 		}
 		.frame(height: height)
 		.frame(maxWidth: .infinity)
 		.clipped()
-		.onAppear {
-			animateMotion = true
-		}
-		.onDisappear {
-			animateMotion = false
-		}
 	}
 }
 
@@ -5171,7 +5316,6 @@ struct TodayCompactBannerCard: View {
 	@ObservedObject var viewModel: RoomStoreViewModel
 	var onOpenDetail: () -> Void
 	var onInstallTap: () -> Void
-	@State private var floatIcon = false
 
 	var body: some View {
 		Button(action: onOpenDetail) {
@@ -5192,14 +5336,12 @@ struct TodayCompactBannerCard: View {
 				VStack(spacing: 12) {
 					Spacer(minLength: 8)
 
-					RoomAppIconView(urlString: app.iconURL, size: 64, radius: 16)
-						.shadow(color: Color.accentColor.opacity(0.35), radius: 16, y: 6)
+					RoomAppIconView(urlString: app.iconURL, size: 64, radius: 16, appName: app.name, bundleId: app.safeBundleId)
+						.shadow(color: Color.accentColor.opacity(0.32), radius: 14, y: 6)
 						.overlay(
 							RoundedRectangle(cornerRadius: 16, style: .continuous)
 								.stroke(Color.white.opacity(0.22), lineWidth: 0.8)
 						)
-						.offset(y: floatIcon ? -3 : 2)
-						.animation(.easeInOut(duration: 2.8).repeatForever(autoreverses: true), value: floatIcon)
 
 					Spacer(minLength: 4)
 
@@ -5235,8 +5377,6 @@ struct TodayCompactBannerCard: View {
 			)
 		}
 		.buttonStyle(RoomInteractiveCardButtonStyle())
-		.onAppear { floatIcon = true }
-		.onDisappear { floatIcon = false }
 	}
 }
 
@@ -5292,7 +5432,7 @@ struct TodayCuratedListCard: View {
 			VStack(spacing: 12) {
 				ForEach(Array(apps.enumerated()), id: \.element.id) { idx, app in
 					HStack(spacing: 12) {
-						RoomAppIconView(urlString: app.iconURL, size: 50, radius: 13)
+						RoomAppIconView(urlString: app.iconURL, size: 50, radius: 13, appName: app.name, bundleId: app.safeBundleId)
 							.overlay(
 								RoundedRectangle(cornerRadius: 13, style: .continuous)
 									.stroke(Color.white.opacity(0.10), lineWidth: 0.6)
@@ -5451,7 +5591,7 @@ struct RoomTodayCollectionSheet: View {
 							LazyVStack(spacing: 12) {
 								ForEach(filteredApps) { app in
 									HStack(spacing: 12) {
-										RoomAppIconView(urlString: app.iconURL, size: 56, radius: 14)
+										RoomAppIconView(urlString: app.iconURL, size: 56, radius: 14, appName: app.name, bundleId: app.safeBundleId)
 											.overlay(
 												RoundedRectangle(cornerRadius: 14, style: .continuous)
 													.stroke(Color.white.opacity(0.10), lineWidth: 0.7)
@@ -5631,7 +5771,7 @@ struct TodayCollageHeroCard: View {
 					}
 
 					HStack(spacing: 12) {
-						RoomAppIconView(urlString: app.iconURL, size: 46, radius: 11)
+						RoomAppIconView(urlString: app.iconURL, size: 46, radius: 11, appName: app.name, bundleId: app.safeBundleId)
 							.overlay(
 								RoundedRectangle(cornerRadius: 11, style: .continuous)
 									.stroke(Color.white.opacity(0.14), lineWidth: 0.8)
@@ -5782,7 +5922,7 @@ struct TodayVisualCard: View {
 
 					if !app.hasDistinctBanner && !app.hasVideoBanner {
 						VStack {
-							RoomAppIconView(urlString: app.iconURL, size: 112, radius: 26)
+							RoomAppIconView(urlString: app.iconURL, size: 112, radius: 26, appName: app.name, bundleId: app.safeBundleId)
 								.shadow(color: .black.opacity(0.45), radius: 14, y: 8)
 								.padding(.top, 54)
 							Spacer()
@@ -5880,6 +6020,7 @@ struct TodayVisualCard: View {
 // MARK: - واجهة التطبيقات (تحميل تدريجي خفيف 24 تطبيقاً عند التمرير بدون لاك مع 37,000+ تطبيق)
 struct RoomAppsView: View {
 	@ObservedObject var viewModel: RoomStoreViewModel
+	@Environment(\.horizontalSizeClass) private var horizontalSizeClass
 	@State private var selectedFilter = "all"
 	@State private var visibleCount = 24
 	@State private var selectedApp: RoomStoreApp? = nil
@@ -5971,14 +6112,28 @@ struct RoomAppsView: View {
 							.foregroundStyle(.white)
 							.padding(.horizontal)
 
-						ForEach(visibleApps) { app in
-							RoomStoreAppRow(
-								app: app,
-								viewModel: viewModel,
-								onOpenDetail: { selectedApp = app },
-								onInstallTap: { viewModel.enqueueOrStartInstall(app: app) }
-							)
+						if horizontalSizeClass == .regular {
+							LazyVGrid(columns: [GridItem(.flexible(), spacing: 18), GridItem(.flexible(), spacing: 18)], spacing: 16) {
+								ForEach(visibleApps) { app in
+									RoomStoreAppRow(
+										app: app,
+										viewModel: viewModel,
+										onOpenDetail: { selectedApp = app },
+										onInstallTap: { viewModel.enqueueOrStartInstall(app: app) }
+									)
+								}
+							}
 							.padding(.horizontal)
+						} else {
+							ForEach(visibleApps) { app in
+								RoomStoreAppRow(
+									app: app,
+									viewModel: viewModel,
+									onOpenDetail: { selectedApp = app },
+									onInstallTap: { viewModel.enqueueOrStartInstall(app: app) }
+								)
+								.padding(.horizontal)
+							}
 						}
 
 						if visibleCount < filteredApps.count {
@@ -6035,6 +6190,7 @@ struct RoomAppsView: View {
 // MARK: - واجهة الألعاب (تحميل تدريجي خفيف 24 لعبة عند التمرير + العدد الدقيق بالأعلى)
 struct RoomGamesView: View {
 	@ObservedObject var viewModel: RoomStoreViewModel
+	@Environment(\.horizontalSizeClass) private var horizontalSizeClass
 	@State private var visibleCount = 24
 	@State private var selectedApp: RoomStoreApp? = nil
 	@State private var showSettings = false
@@ -6090,14 +6246,28 @@ struct RoomGamesView: View {
 							.foregroundStyle(.white)
 							.padding(.horizontal)
 
-						ForEach(viewModel.gamesList.prefix(visibleCount)) { game in
-							RoomStoreAppRow(
-								app: game,
-								viewModel: viewModel,
-								onOpenDetail: { selectedApp = game },
-								onInstallTap: { viewModel.enqueueOrStartInstall(app: game) }
-							)
+						if horizontalSizeClass == .regular {
+							LazyVGrid(columns: [GridItem(.flexible(), spacing: 18), GridItem(.flexible(), spacing: 18)], spacing: 16) {
+								ForEach(viewModel.gamesList.prefix(visibleCount)) { game in
+									RoomStoreAppRow(
+										app: game,
+										viewModel: viewModel,
+										onOpenDetail: { selectedApp = game },
+										onInstallTap: { viewModel.enqueueOrStartInstall(app: game) }
+									)
+								}
+							}
 							.padding(.horizontal)
+						} else {
+							ForEach(viewModel.gamesList.prefix(visibleCount)) { game in
+								RoomStoreAppRow(
+									app: game,
+									viewModel: viewModel,
+									onOpenDetail: { selectedApp = game },
+									onInstallTap: { viewModel.enqueueOrStartInstall(app: game) }
+								)
+								.padding(.horizontal)
+							}
 						}
 
 						if visibleCount < viewModel.gamesList.count {
@@ -6159,7 +6329,7 @@ struct FeaturedHorizontalCard: View {
 
 			VStack(alignment: .leading, spacing: 10) {
 				HStack(spacing: 12) {
-					RoomAppIconView(urlString: app.iconURL, size: 58, radius: 14)
+					RoomAppIconView(urlString: app.iconURL, size: 58, radius: 14, appName: app.name, bundleId: app.safeBundleId)
 						.shadow(color: .black.opacity(0.4), radius: 6, y: 3)
 
 					VStack(alignment: .leading, spacing: 3) {
@@ -6189,6 +6359,7 @@ struct FeaturedHorizontalCard: View {
 // MARK: - واجهة البحث (تصميم App Store الكامل: مقترحات فورية أثناء الكتابة + نتائج بصور المعاينة عند الضغط على بحث)
 struct RoomSearchView: View {
 	@ObservedObject var viewModel: RoomStoreViewModel
+	@Environment(\.horizontalSizeClass) private var horizontalSizeClass
 	@State private var searchText = ""
 	@State private var hasSubmittedSearch = false
 	@State private var searchResults: [RoomStoreApp] = []
@@ -6367,7 +6538,7 @@ struct RoomSearchView: View {
 							VStack(spacing: 0) {
 								ForEach(Array(quickSuggestedApps.enumerated()), id: \.element.id) { idx, app in
 									HStack(spacing: 12) {
-										RoomAppIconView(urlString: app.iconURL, size: 56, radius: 13)
+										RoomAppIconView(urlString: app.iconURL, size: 56, radius: 13, appName: app.name, bundleId: app.safeBundleId)
 											.overlay(
 												RoundedRectangle(cornerRadius: 13, style: .continuous)
 													.stroke(Color.white.opacity(0.10), lineWidth: 0.6)
@@ -6499,7 +6670,7 @@ struct RoomSearchView: View {
 							LazyVStack(spacing: 0) {
 								ForEach(Array(searchResults.prefix(visibleLimit).enumerated()), id: \.element.id) { idx, app in
 									HStack(spacing: 12) {
-										RoomAppIconView(urlString: app.iconURL, size: 52, radius: 12)
+										RoomAppIconView(urlString: app.iconURL, size: 52, radius: 12, appName: app.name, bundleId: app.safeBundleId)
 											.overlay(
 												RoundedRectangle(cornerRadius: 12, style: .continuous)
 													.stroke(Color.white.opacity(0.08), lineWidth: 0.6)
@@ -6613,6 +6784,8 @@ struct RoomSearchView: View {
 			}
 			.padding(.top, 10)
 			.padding(.bottom, viewModel.installStage != .idle ? 168 : 112)
+			.frame(maxWidth: horizontalSizeClass == .regular ? 860 : .infinity)
+			.frame(maxWidth: .infinity)
 		}
 		.scrollDismissesKeyboard(.interactively)
 		.task(id: "\(searchText)_\(viewModel.allApps.count)") {
@@ -6670,7 +6843,7 @@ struct RoomSearchView: View {
 	}
 }
 
-// MARK: - بطاقة نتيجة البحث بأسلوب Apple App Store (أيقونة + معلومات + تقييم + 3 صور معاينة تحتها)
+// MARK: - بطاقة نتيجة البحث بأسلوب Apple App Store (أيقونة + معلومات + تقييم + صور معاينة مضبوطة بدون تداخل)
 private struct RoomAppStoreSearchResultCard: View {
 	let app: RoomStoreApp
 	let categoryText: String
@@ -6679,6 +6852,7 @@ private struct RoomAppStoreSearchResultCard: View {
 	var onInstallTap: () -> Void
 
 	@State private var didRequestScreenshots = false
+	@State private var isLandscapeShots = false
 
 	private var shots: [String] {
 		viewModel.screenshots(for: app)
@@ -6686,8 +6860,9 @@ private struct RoomAppStoreSearchResultCard: View {
 
 	var body: some View {
 		VStack(alignment: .leading, spacing: 12) {
+			// الرأس: أيقونة + اسم التطبيق + الوصف + التقييم + زر التثبيت (دائماً ظاهر بوضوح فوق الصور)
 			HStack(alignment: .center, spacing: 12) {
-				RoomAppIconView(urlString: app.iconURL, size: 62, radius: 14)
+				RoomAppIconView(urlString: app.iconURL, size: 62, radius: 14, appName: app.name, bundleId: app.safeBundleId)
 					.overlay(
 						RoundedRectangle(cornerRadius: 14, style: .continuous)
 							.stroke(Color.white.opacity(0.12), lineWidth: 0.7)
@@ -6747,19 +6922,33 @@ private struct RoomAppStoreSearchResultCard: View {
 				}
 				.buttonStyle(.plain)
 			}
+			.zIndex(2)
 
-			// شريط 3 صور معاينة تحت التطبيق (مثل متجر أبل)
+			// شريط صور المعاينة تحت التطبيق (يتكيف تلقائياً بين الصور العرضية للألعاب والصور الطولية للتطبيقات مع قصّ كامل)
 			if !shots.isEmpty {
-				HStack(spacing: 8) {
-					ForEach(Array(shots.prefix(3).enumerated()), id: \.offset) { _, shotURL in
-						RoomCachedBackgroundView(urlString: shotURL, blurred: false)
-							.frame(height: 196)
-							.frame(maxWidth: .infinity)
-							.clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
-							.overlay(
-								RoundedRectangle(cornerRadius: 13, style: .continuous)
-									.stroke(Color.white.opacity(0.12), lineWidth: 0.7)
-							)
+				if isLandscapeShots, let firstShot = shots.first {
+					RoomCachedBackgroundView(urlString: firstShot, blurred: false)
+						.frame(maxWidth: .infinity)
+						.frame(height: 182)
+						.clipped()
+						.clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+						.overlay(
+							RoundedRectangle(cornerRadius: 14, style: .continuous)
+								.stroke(Color.white.opacity(0.12), lineWidth: 0.7)
+						)
+				} else {
+					HStack(spacing: 8) {
+						ForEach(Array(shots.prefix(3).enumerated()), id: \.offset) { _, shotURL in
+							RoomCachedBackgroundView(urlString: shotURL, blurred: false)
+								.frame(maxWidth: .infinity)
+								.frame(height: 192)
+								.clipped()
+								.clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+								.overlay(
+									RoundedRectangle(cornerRadius: 13, style: .continuous)
+										.stroke(Color.white.opacity(0.12), lineWidth: 0.7)
+								)
+						}
 					}
 				}
 			} else if !didRequestScreenshots {
@@ -6767,7 +6956,7 @@ private struct RoomAppStoreSearchResultCard: View {
 					ForEach(0..<3, id: \.self) { _ in
 						RoundedRectangle(cornerRadius: 13, style: .continuous)
 							.fill(Color(white: 0.11))
-							.frame(height: 185)
+							.frame(height: 180)
 							.frame(maxWidth: .infinity)
 					}
 				}
@@ -6783,6 +6972,10 @@ private struct RoomAppStoreSearchResultCard: View {
 		}
 		.task(id: app.id) {
 			await viewModel.loadScreenshotsIfNeeded(for: app)
+			if let first = viewModel.screenshots(for: app).first,
+			   let img = await RoomImageCache.shared.loadImage(from: first, maxPixelSize: 680) {
+				isLandscapeShots = img.size.width > img.size.height * 1.15
+			}
 			didRequestScreenshots = true
 		}
 	}
@@ -7092,7 +7285,7 @@ struct RoomAppDetailView: View {
 					}
 
 					HStack(alignment: .top, spacing: 16) {
-						RoomAppIconView(urlString: app.iconURL, size: 108, radius: 24)
+						RoomAppIconView(urlString: app.iconURL, size: 108, radius: 24, appName: app.name, bundleId: app.safeBundleId)
 							.overlay(
 								RoundedRectangle(cornerRadius: 24, style: .continuous)
 									.stroke(Color.white.opacity(0.14), lineWidth: 0.8)
@@ -8275,7 +8468,7 @@ struct RoomStoreAppRow: View {
 	var body: some View {
 		HStack(spacing: 12) {
 			HStack(spacing: 12) {
-				RoomAppIconView(urlString: app.iconURL, size: 60, radius: 14)
+				RoomAppIconView(urlString: app.iconURL, size: 60, radius: 14, appName: app.name, bundleId: app.safeBundleId)
 
 				VStack(alignment: .leading, spacing: 4) {
 					Text(app.name)
@@ -8310,43 +8503,74 @@ struct RoomAppIconView: View {
 	let radius: CGFloat
 	var fallbackIcon: String = "app.fill"
 	var fallbackColor: Color = Color(white: 0.22)
+	var appName: String = ""
+	var bundleId: String = ""
 
 	@State private var loadedImage: UIImage? = nil
 
+	private var targetPixelSize: Int {
+		max(120, Int(size * 3))
+	}
+
+	private var immediateCachedImage: UIImage? {
+		if let direct = RoomImageCache.shared.cachedImage(for: urlString, maxPixelSize: targetPixelSize) {
+			return direct
+		}
+		if !appName.isEmpty || !bundleId.isEmpty,
+		   let fallbackURL = RoomImageCache.shared.cachedFallbackIconURL(appName: appName, bundleId: bundleId),
+		   let cached = RoomImageCache.shared.cachedImage(for: fallbackURL, maxPixelSize: targetPixelSize) {
+			return cached
+		}
+		return nil
+	}
+
 	var body: some View {
-		Group {
-			if let img = loadedImage ?? RoomImageCache.shared.cachedImage(for: urlString) {
-				Image(uiImage: img)
-					.resizable()
-					.scaledToFill()
-			} else {
-				RoundedRectangle(cornerRadius: radius, style: .continuous)
-					.fill(
-						LinearGradient(
-							colors: [fallbackColor, fallbackColor.opacity(0.55)],
-							startPoint: .topLeading,
-							endPoint: .bottomTrailing
-						)
-					)
-					.overlay(
-						Image(systemName: fallbackIcon)
-							.font(.system(size: size * 0.42, weight: .bold))
-							.foregroundStyle(.white.opacity(0.9))
-					)
+		Color.clear
+			.overlay(
+				Group {
+					if let img = loadedImage ?? immediateCachedImage {
+						Image(uiImage: img)
+							.resizable()
+							.scaledToFill()
+					} else {
+						RoundedRectangle(cornerRadius: radius, style: .continuous)
+							.fill(
+								LinearGradient(
+									colors: [fallbackColor, fallbackColor.opacity(0.55)],
+									startPoint: .topLeading,
+									endPoint: .bottomTrailing
+								)
+							)
+							.overlay(
+								Image(systemName: fallbackIcon)
+									.font(.system(size: size * 0.42, weight: .bold))
+									.foregroundStyle(.white.opacity(0.9))
+							)
+					}
+				}
+			)
+			.frame(width: size, height: size)
+			.clipped()
+			.clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+			.task(id: "\(urlString)|\(appName)|\(bundleId)") {
+				if let cached = immediateCachedImage {
+					loadedImage = cached
+					return
+				}
+				loadedImage = nil
+				if let fetched = await RoomImageCache.shared.loadImage(from: urlString, maxPixelSize: targetPixelSize) {
+					loadedImage = fetched
+					return
+				}
+				if !appName.isEmpty || !bundleId.isEmpty,
+				   let fallbackImg = await RoomImageCache.shared.loadFallbackAppIcon(
+					appName: appName,
+					bundleId: bundleId,
+					maxPixelSize: targetPixelSize
+				   ) {
+					loadedImage = fallbackImg
+				}
 			}
-		}
-		.frame(width: size, height: size)
-		.clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-		.task(id: urlString) {
-			if let cached = RoomImageCache.shared.cachedImage(for: urlString) {
-				loadedImage = cached
-				return
-			}
-			loadedImage = nil
-			if let fetched = await RoomImageCache.shared.loadImage(from: urlString) {
-				loadedImage = fetched
-			}
-		}
 	}
 }
 
@@ -8356,31 +8580,39 @@ private struct RoomCachedBackgroundView: View {
 
 	@State private var loadedImage: UIImage? = nil
 
+	private var targetPixelSize: Int {
+		blurred ? 64 : 680
+	}
+
 	var body: some View {
-		Group {
-			if let img = loadedImage ?? RoomImageCache.shared.cachedImage(for: urlString) {
-				Image(uiImage: img)
-					.resizable()
-					.scaledToFill()
-					.blur(radius: blurred ? 24 : 0)
-					.opacity(blurred ? 0.68 : 1.0)
-			} else {
-				LinearGradient(
-					colors: [Color(red: 0.08, green: 0.22, blue: 0.38), Color(white: 0.06)],
-					startPoint: .topLeading,
-					endPoint: .bottomTrailing
-				)
+		Color.clear
+			.overlay(
+				Group {
+					if let img = loadedImage ?? RoomImageCache.shared.cachedImage(for: urlString, maxPixelSize: targetPixelSize) {
+						Image(uiImage: img)
+							.resizable()
+							.scaledToFill()
+							.blur(radius: blurred ? 10 : 0)
+							.opacity(blurred ? 0.72 : 1.0)
+					} else {
+						LinearGradient(
+							colors: [Color(red: 0.08, green: 0.20, blue: 0.34), Color(white: 0.06)],
+							startPoint: .topLeading,
+							endPoint: .bottomTrailing
+						)
+					}
+				}
+			)
+			.clipped()
+			.task(id: "\(urlString)|\(blurred)") {
+				if let cached = RoomImageCache.shared.cachedImage(for: urlString, maxPixelSize: targetPixelSize) {
+					loadedImage = cached
+					return
+				}
+				loadedImage = nil
+				if let fetched = await RoomImageCache.shared.loadImage(from: urlString, maxPixelSize: targetPixelSize) {
+					loadedImage = fetched
+				}
 			}
-		}
-		.task(id: urlString) {
-			if let cached = RoomImageCache.shared.cachedImage(for: urlString) {
-				loadedImage = cached
-				return
-			}
-			loadedImage = nil
-			if let fetched = await RoomImageCache.shared.loadImage(from: urlString) {
-				loadedImage = fetched
-			}
-		}
 	}
 }
