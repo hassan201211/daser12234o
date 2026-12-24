@@ -262,7 +262,8 @@ struct TabbarView: View {
 	@ObservedObject private var roomStoreVM = RoomStoreViewModel.shared
 	@State private var showInstallQueueSheet = false
 	@State private var isKeyboardVisible = false
-	@AppStorage("Room.hasCompletedOnboarding") private var hasCompletedOnboarding: Bool = true
+	@AppStorage("Room.hasCompletedOnboardingV2") private var hasCompletedOnboarding: Bool = false
+	@AppStorage("Room.selectedLanguage") private var selectedLanguage: String = "ar"
 
 	@Environment(\.managedObjectContext) private var viewContext
 	@Environment(\.scenePhase) private var scenePhase
@@ -905,234 +906,507 @@ private struct RoomNotificationCardRow: View {
 	}
 }
 
-// MARK: - شاشة الترحيب (3 أشرطة متحركة بأيقونات المتجر مع كاش فوري بدون مربعات فارغة)
+// MARK: - شاشة الترحيب الجديدة (اختيار اللغة عربي/إنجليزي/كوردي + 3 صفحات ترحيبية عصرية لأول تشغيل فقط)
 struct RoomWelcomeOnboardingView: View {
 	@ObservedObject var viewModel: RoomStoreViewModel
 	var onComplete: () -> Void
 
-	@State private var isPreparing = false
+	@AppStorage("Room.selectedLanguage") private var selectedLanguage: String = "ar"
+	@State private var didChooseLanguage = false
+	@State private var currentPage = 0
+	@State private var floatAnim = false
 
-	private struct OnboardingTile: Identifiable, Hashable {
+	private struct LangOption: Identifiable {
 		let id: String
-		let url: String
-		let fallbackIcon: String
-		let color: Color
+		let title: String
+		let subtitle: String
+		let flag: String
 	}
 
-	private var resolvedIconURLs: [String] {
-		if !viewModel.cachedOnboardingIconURLs.isEmpty {
-			return viewModel.cachedOnboardingIconURLs
+	private let languages: [LangOption] = [
+		LangOption(id: "ar", title: "العربية", subtitle: "Arabic", flag: "🇮🇶"),
+		LangOption(id: "en", title: "English", subtitle: "الإنجليزية", flag: "🇺🇸"),
+		LangOption(id: "ckb", title: "کوردی", subtitle: "کوردی سۆرانی", flag: "☀️")
+	]
+
+	private var isRTL: Bool {
+		selectedLanguage != "en"
+	}
+
+	private func t(_ ar: String, _ en: String, _ ku: String) -> String {
+		switch selectedLanguage {
+		case "en": return en
+		case "ckb": return ku
+		default: return ar
 		}
-		var result: [String] = []
+	}
+
+	private var sampleIconURLs: [String] {
+		var urls: [String] = []
 		var seen = Set<String>()
-		for app in viewModel.allApps {
+		for app in (viewModel.todayFeatured + viewModel.allApps) {
 			let u = app.iconURL.trimmingCharacters(in: .whitespacesAndNewlines)
 			if !u.isEmpty && seen.insert(u).inserted {
-				result.append(u)
-				if result.count >= 30 { break }
+				urls.append(u)
+				if urls.count >= 6 { break }
 			}
 		}
-		return result
-	}
-
-	private func tilesForRow(_ rowIndex: Int) -> [OnboardingTile] {
-		let palette: [(String, Color)] = [
-			("music.note", Color(red: 0.96, green: 0.26, blue: 0.42)),
-			("camera.fill", Color(red: 0.88, green: 0.25, blue: 0.58)),
-			("play.rectangle.fill", Color(red: 0.92, green: 0.18, blue: 0.18)),
-			("gamecontroller.fill", Color(red: 0.95, green: 0.55, blue: 0.15)),
-			("sparkles", Color(red: 0.52, green: 0.36, blue: 0.95)),
-			("bolt.fill", Color(red: 0.14, green: 0.72, blue: 0.62)),
-			("message.fill", Color(red: 0.18, green: 0.78, blue: 0.40)),
-			("paintbrush.fill", Color(red: 0.22, green: 0.58, blue: 0.96)),
-			("film.fill", Color(red: 0.78, green: 0.30, blue: 0.88)),
-			("wand.and.stars", Color(red: 0.96, green: 0.70, blue: 0.16))
-		]
-
-		let urls = resolvedIconURLs
-		if !urls.isEmpty {
-			var rowURLs = urls.enumerated().compactMap { idx, u in
-				(idx % 3 == rowIndex) ? u : nil
-			}
-			if rowURLs.count < 8 {
-				var cursor = rowIndex
-				while rowURLs.count < 8 {
-					rowURLs.append(urls[cursor % urls.count])
-					cursor += 1
-				}
-			}
-			let limited = Array(rowURLs.prefix(10))
-			return limited.enumerated().map { idx, u in
-				let style = palette[(idx + rowIndex * 3) % palette.count]
-				return OnboardingTile(id: "\(rowIndex)_\(idx)_\(u)", url: u, fallbackIcon: style.0, color: style.1)
-			}
-		}
-
-		return (0..<10).map { idx in
-			let style = palette[(idx + rowIndex * 3) % palette.count]
-			return OnboardingTile(id: "placeholder_\(rowIndex)_\(idx)", url: "", fallbackIcon: style.0, color: style.1)
-		}
+		return urls
 	}
 
 	var body: some View {
 		ZStack {
 			Color.black.ignoresSafeArea()
 
-			VStack(spacing: 0) {
-				Spacer(minLength: 40)
-
-				VStack(spacing: 14) {
-					RoomInfiniteIconMarqueeRow(tiles: tilesForRow(0), moveLeft: true, speed: 24)
-					RoomInfiniteIconMarqueeRow(tiles: tilesForRow(1), moveLeft: false, speed: 20)
-					RoomInfiniteIconMarqueeRow(tiles: tilesForRow(2), moveLeft: true, speed: 27)
-				}
-				.overlay(
-					HStack {
-						LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-							.frame(width: 28)
-						Spacer()
-						LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
-							.frame(width: 28)
-					}
-					.allowsHitTesting(false)
-				)
-
-				Spacer(minLength: 36)
-
-				VStack(spacing: 12) {
-					Text("كل التطبيقات التي تحبها، في مكان واحد")
-						.font(.system(size: 23, weight: .heavy))
-						.foregroundStyle(.white)
-						.multilineTextAlignment(.center)
-						.padding(.horizontal, 24)
-
-					if viewModel.allApps.count > 1 {
-						Text("\(RoomNumberFormatter.format(viewModel.allApps.count)) تطبيق ولعبة جاهزة للتثبيت بضغطة واحدة.")
-							.font(.subheadline)
-							.foregroundStyle(Color.white.opacity(0.75))
-							.multilineTextAlignment(.center)
-							.padding(.horizontal, 32)
-					} else {
-						Text("آلاف التطبيقات والألعاب بمميزات كاملة، ثبّتها بضغطة.")
-							.font(.subheadline)
-							.foregroundStyle(Color.white.opacity(0.68))
-							.multilineTextAlignment(.center)
-							.padding(.horizontal, 32)
-					}
-				}
-
-				Spacer(minLength: 32)
-
-				if isPreparing {
-					VStack(spacing: 12) {
-						ProgressView()
-							.progressViewStyle(.circular)
-							.tint(.white)
-							.scaleEffect(1.25)
-
-						Text("جاري التحقق وتجهيز المتجر...")
-							.font(.subheadline.weight(.medium))
-							.foregroundStyle(Color.white.opacity(0.75))
-					}
-					.frame(height: 64)
+			if !didChooseLanguage {
+				languageSelectionView
 					.transition(.opacity)
-				} else {
-					Button {
-						startStorePreparation()
-					} label: {
-						Text("ابدأ")
-							.font(.headline.bold())
-							.foregroundStyle(.black)
-							.frame(width: 170, height: 52)
-							.background(Color.white)
-							.clipShape(Capsule())
-							.shadow(color: .white.opacity(0.18), radius: 12, y: 4)
-					}
-					.buttonStyle(.plain)
-					.frame(height: 64)
+			} else {
+				onboardingSlidesView
 					.transition(.opacity)
-				}
-
-				Spacer(minLength: 44)
 			}
 		}
-		.environment(\.layoutDirection, .rightToLeft)
+		.environment(\.layoutDirection, isRTL ? .rightToLeft : .leftToRight)
+		.animation(.easeInOut(duration: 0.28), value: didChooseLanguage)
+		.onAppear {
+			withAnimation(.easeInOut(duration: 2.6).repeatForever(autoreverses: true)) {
+				floatAnim = true
+			}
+		}
 		.task {
 			viewModel.requestNotificationPermissionIfNeeded()
 			if viewModel.allApps.count <= 1 {
-				await viewModel.refreshAllFromGitHub(includeSelfUpdate: true)
+				Task {
+					await viewModel.refreshAllFromGitHub(includeSelfUpdate: true)
+				}
 			}
 		}
 	}
 
-	private func startStorePreparation() {
-		UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-		withAnimation(.easeInOut(duration: 0.25)) {
-			isPreparing = true
-		}
+	// MARK: - المرحلة 0: شاشة اختيار اللغة (عربي / إنجليزي / كوردي)
+	private var languageSelectionView: some View {
+		VStack(spacing: 0) {
+			Spacer(minLength: 40)
 
-		Task {
-			if viewModel.allApps.count <= 1 {
-				await viewModel.fetchApps()
-			}
-			try? await Task.sleep(nanoseconds: 900_000_000)
-			await viewModel.fetchStoreConfigFromAdminPanel()
-			await viewModel.fetchTodayCardsFromAdminPanel()
-			await viewModel.fetchAppsFromAdminAPI()
-			await viewModel.checkForStoreSelfUpdate()
-			await viewModel.fetchAdminPanelNotifications()
-			viewModel.syncContinuousAppUpdateNotifications()
-			onComplete()
-		}
-	}
+			VStack(spacing: 16) {
+				ZStack {
+					Circle()
+						.fill(Color(red: 0.14, green: 0.56, blue: 1.0).opacity(0.18))
+						.frame(width: 112, height: 112)
+						.blur(radius: 18)
 
-	private struct RoomInfiniteIconMarqueeRow: View {
-		let tiles: [OnboardingTile]
-		let moveLeft: Bool
-		let speed: Double
-
-		@State private var animateOffset = false
-
-		private var repeatedTiles: [OnboardingTile] {
-			tiles + tiles + tiles
-		}
-
-		private var singleSetWidth: CGFloat {
-			CGFloat(max(1, tiles.count)) * 78.0
-		}
-
-		var body: some View {
-			GeometryReader { _ in
-				HStack(spacing: 14) {
-					ForEach(Array(repeatedTiles.enumerated()), id: \.offset) { _, tile in
-						RoomAppIconView(
-							urlString: tile.url,
-							size: 64,
-							radius: 16,
-							fallbackIcon: tile.fallbackIcon,
-							fallbackColor: tile.color
-						)
+					FRAppIconView(size: 86)
+						.clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
 						.overlay(
-							RoundedRectangle(cornerRadius: 16, style: .continuous)
-								.stroke(Color.white.opacity(0.14), lineWidth: 0.8)
+							RoundedRectangle(cornerRadius: 22, style: .continuous)
+								.stroke(Color.white.opacity(0.16), lineWidth: 0.9)
+						)
+						.shadow(color: .black.opacity(0.5), radius: 14, y: 8)
+				}
+
+				Text(t("اختر لغة التطبيق", "Choose Your Language", "زمانی بەرنامە هەڵبژێرە"))
+					.font(.system(size: 26, weight: .heavy))
+					.foregroundStyle(.white)
+					.multilineTextAlignment(.center)
+
+				Text(t("يمكنك تغيير اللغة في أي وقت لاحقاً.", "You can change the language anytime later.", "دەتوانیت دواتر لە هەر کاتێکدا زمان بگۆڕیت."))
+					.font(.subheadline)
+					.foregroundStyle(Color.white.opacity(0.60))
+					.multilineTextAlignment(.center)
+					.padding(.horizontal, 28)
+			}
+
+			Spacer(minLength: 28)
+
+			VStack(spacing: 12) {
+				ForEach(languages) { lang in
+					let isSelected = (selectedLanguage == lang.id)
+					Button {
+						UIImpactFeedbackGenerator(style: .light).impactOccurred()
+						withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+							selectedLanguage = lang.id
+						}
+					} label: {
+						HStack(spacing: 14) {
+							Text(lang.flag)
+								.font(.system(size: 26))
+								.frame(width: 44, height: 44)
+								.background(Color.white.opacity(0.07))
+								.clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+							VStack(alignment: .leading, spacing: 2) {
+								Text(lang.title)
+									.font(.system(size: 17, weight: .bold))
+									.foregroundStyle(.white)
+
+								Text(lang.subtitle)
+									.font(.caption)
+									.foregroundStyle(Color.white.opacity(0.55))
+							}
+
+							Spacer()
+
+							ZStack {
+								Circle()
+									.stroke(isSelected ? Color(red: 0.16, green: 0.62, blue: 1.0) : Color.white.opacity(0.25), lineWidth: 2)
+									.frame(width: 24, height: 24)
+
+								if isSelected {
+									Circle()
+										.fill(Color(red: 0.16, green: 0.62, blue: 1.0))
+										.frame(width: 24, height: 24)
+										.overlay(
+											Image(systemName: "checkmark")
+												.font(.system(size: 11, weight: .bold))
+												.foregroundStyle(.white)
+										)
+								}
+							}
+						}
+						.padding(.horizontal, 16)
+						.padding(.vertical, 14)
+						.background(isSelected ? Color(red: 0.12, green: 0.22, blue: 0.34).opacity(0.65) : Color(white: 0.10))
+						.clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+						.overlay(
+							RoundedRectangle(cornerRadius: 18, style: .continuous)
+								.stroke(
+									isSelected ? Color(red: 0.20, green: 0.64, blue: 1.0).opacity(0.85) : Color.white.opacity(0.09),
+									lineWidth: isSelected ? 1.3 : 0.8
+								)
 						)
 					}
-				}
-				.fixedSize(horizontal: true, vertical: false)
-				.offset(x: animateOffset ? (moveLeft ? -singleSetWidth : 0) : (moveLeft ? 0 : -singleSetWidth))
-				.onAppear {
-					animateOffset = false
-					DispatchQueue.main.async {
-						withAnimation(.linear(duration: speed).repeatForever(autoreverses: false)) {
-							animateOffset = true
-						}
-					}
+					.buttonStyle(.plain)
 				}
 			}
-			.frame(height: 66)
-			.clipped()
-			.environment(\.layoutDirection, .leftToRight)
+			.padding(.horizontal, 20)
+
+			Spacer(minLength: 32)
+
+			Button {
+				UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+				withAnimation(.easeInOut(duration: 0.28)) {
+					didChooseLanguage = true
+				}
+			} label: {
+				Text(t("التالي", "Continue", "دواتر"))
+					.font(.system(size: 16, weight: .bold))
+					.foregroundStyle(Color(red: 0.03, green: 0.07, blue: 0.14))
+					.frame(maxWidth: .infinity)
+					.frame(height: 54)
+					.background(Color(red: 0.22, green: 0.62, blue: 1.0))
+					.clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+			}
+			.buttonStyle(.plain)
+			.padding(.horizontal, 20)
+			.padding(.bottom, 34)
 		}
+	}
+
+	// MARK: - المراحل 1 إلى 3 (نفس تصميم الفيديو بالضبط: 01/03 ← 02/03 ← 03/03)
+	private var onboardingSlidesView: some View {
+		VStack(spacing: 0) {
+			// شريط علوي: زر تخطي
+			HStack {
+				Spacer()
+				if currentPage < 2 {
+					Button {
+						UIImpactFeedbackGenerator(style: .light).impactOccurred()
+						finishOnboarding()
+					} label: {
+						Text(t("تخطي", "Skip", "پەڕاندن"))
+							.font(.system(size: 15, weight: .semibold))
+							.foregroundStyle(Color.white.opacity(0.62))
+							.padding(.horizontal, 8)
+							.padding(.vertical, 6)
+					}
+					.buttonStyle(.plain)
+				}
+			}
+			.frame(height: 44)
+			.padding(.horizontal, 20)
+			.padding(.top, 8)
+
+			TabView(selection: $currentPage) {
+				slideOne.tag(0)
+				slideTwo.tag(1)
+				slideThree.tag(2)
+			}
+			.tabViewStyle(.page(indexDisplayMode: .never))
+
+			// مؤشر التقدم الثلاثي الأفقي + زر التالي / ابدأ الأزرق
+			VStack(spacing: 16) {
+				HStack(spacing: 8) {
+					ForEach(0..<3, id: \.self) { idx in
+						Capsule()
+							.fill(idx <= currentPage ? Color(red: 0.22, green: 0.62, blue: 1.0) : Color.white.opacity(0.18))
+							.frame(height: 3.5)
+							.animation(.easeInOut(duration: 0.25), value: currentPage)
+					}
+				}
+				.padding(.horizontal, 20)
+
+				Button {
+					UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+					if currentPage < 2 {
+						withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+							currentPage += 1
+						}
+					} else {
+						finishOnboarding()
+					}
+				} label: {
+					HStack(spacing: 8) {
+						if currentPage == 2 {
+							Image(systemName: "checkmark")
+								.font(.system(size: 14, weight: .heavy))
+						}
+						Text(currentPage == 2
+							 ? t("ابدأ", "Get Started", "دەستپێکردن")
+							 : t("التالي", "Next", "دواتر"))
+							.font(.system(size: 16, weight: .bold))
+					}
+					.foregroundStyle(Color(red: 0.03, green: 0.07, blue: 0.14))
+					.frame(maxWidth: .infinity)
+					.frame(height: 54)
+					.background(Color(red: 0.22, green: 0.62, blue: 1.0))
+					.clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+				}
+				.buttonStyle(.plain)
+				.padding(.horizontal, 20)
+			}
+			.padding(.bottom, 30)
+		}
+	}
+
+	private var slideOne: some View {
+		VStack(alignment: .leading, spacing: 0) {
+			Spacer()
+
+			ZStack {
+				floatingShowcaseTile(
+					url: sampleIconURLs.indices.contains(1) ? sampleIconURLs[1] : "",
+					symbol: "gamecontroller.fill",
+					colors: [Color(white: 0.16), Color(white: 0.08)],
+					size: 86
+				)
+				.rotationEffect(.degrees(-14))
+				.offset(x: -74, y: floatAnim ? 26 : 34)
+
+				floatingShowcaseTile(
+					url: sampleIconURLs.indices.contains(2) ? sampleIconURLs[2] : "",
+					symbol: "camera.aperture",
+					colors: [Color(red: 0.96, green: 0.22, blue: 0.56), Color(red: 0.98, green: 0.54, blue: 0.18)],
+					size: 92
+				)
+				.rotationEffect(.degrees(12))
+				.offset(x: 78, y: floatAnim ? 10 : 18)
+
+				floatingShowcaseTile(
+					url: sampleIconURLs.indices.contains(0) ? sampleIconURLs[0] : "",
+					symbol: "sparkles",
+					colors: [Color(red: 0.96, green: 0.18, blue: 0.68), Color(red: 0.62, green: 0.14, blue: 0.96)],
+					size: 112
+				)
+				.rotationEffect(.degrees(-3))
+				.offset(y: floatAnim ? -10 : -2)
+			}
+			.frame(maxWidth: .infinity)
+			.frame(height: 220)
+
+			Spacer()
+
+			VStack(alignment: .leading, spacing: 10) {
+				Text("01 / 03")
+					.font(.system(size: 12, weight: .semibold, design: .monospaced))
+					.foregroundStyle(Color.white.opacity(0.45))
+
+				Text(t(
+					"كل التطبيقات التي تحبها، في مكان واحد",
+					"All the apps you love, in one place",
+					"هەموو ئەو بەرنامانەی حەزت لێیانە، لە یەک شوێن"
+				))
+				.font(.system(size: 28, weight: .heavy))
+				.foregroundStyle(.white)
+				.lineSpacing(4)
+
+				Text(t(
+					"آلاف التطبيقات والألعاب بمميزات كاملة، ثبّتها بضغطة.",
+					"Thousands of tweaked apps and games ready to install in one tap.",
+					"هەزاران بەرنامە و یاری بە هەموو تایبەتمەندییەکانەوە بە یەک کلیک دابەزێنە."
+				))
+				.font(.subheadline)
+				.foregroundStyle(Color.white.opacity(0.62))
+				.lineSpacing(4)
+			}
+			.padding(.horizontal, 22)
+			.padding(.bottom, 28)
+		}
+	}
+
+	private var slideTwo: some View {
+		VStack(alignment: .leading, spacing: 0) {
+			Spacer()
+
+			ZStack {
+				floatingShowcaseTile(
+					url: sampleIconURLs.indices.contains(4) ? sampleIconURLs[4] : "",
+					symbol: "music.note",
+					colors: [Color(white: 0.14), Color(white: 0.06)],
+					size: 80
+				)
+				.rotationEffect(.degrees(-12))
+				.offset(x: -76, y: floatAnim ? 36 : 44)
+
+				floatingShowcaseTile(
+					url: sampleIconURLs.indices.contains(5) ? sampleIconURLs[5] : "",
+					symbol: "paperplane.fill",
+					colors: [Color(red: 0.16, green: 0.68, blue: 0.98), Color(red: 0.08, green: 0.48, blue: 0.92)],
+					size: 74
+				)
+				.rotationEffect(.degrees(14))
+				.offset(x: 78, y: floatAnim ? -48 : -40)
+
+				floatingShowcaseTile(
+					url: sampleIconURLs.indices.contains(3) ? sampleIconURLs[3] : "",
+					symbol: "arrow.triangle.2.circlepath",
+					colors: [Color(red: 0.92, green: 0.16, blue: 0.24), Color(red: 0.78, green: 0.08, blue: 0.18)],
+					size: 112
+				)
+				.offset(y: floatAnim ? -4 : 4)
+			}
+			.frame(maxWidth: .infinity)
+			.frame(height: 220)
+
+			Spacer()
+
+			VStack(alignment: .leading, spacing: 10) {
+				Text("02 / 03")
+					.font(.system(size: 12, weight: .semibold, design: .monospaced))
+					.foregroundStyle(Color.white.opacity(0.45))
+
+				Text(t(
+					"تحديثات تلقائية",
+					"Automatic Updates",
+					"نوێکردنەوەی خۆکار"
+				))
+				.font(.system(size: 28, weight: .heavy))
+				.foregroundStyle(.white)
+
+				Text(t(
+					"يصلك أي تحديث لتطبيقاتك، وتحدّثها كلها بضغطة واحدة.",
+					"Get notified whenever an app updates, and update them all in one tap.",
+					"هەر نوێکردنەوەیەک بۆ بەرنامەکانت بێت ئاگادار دەکرێیتەوە و بە یەک کلیک هەموویان نوێ بکەرەوە."
+				))
+				.font(.subheadline)
+				.foregroundStyle(Color.white.opacity(0.62))
+				.lineSpacing(4)
+			}
+			.padding(.horizontal, 22)
+			.padding(.bottom, 28)
+		}
+	}
+
+	private var slideThree: some View {
+		VStack(alignment: .leading, spacing: 0) {
+			Spacer()
+
+			ZStack {
+				Circle()
+					.fill(Color(red: 0.16, green: 0.62, blue: 1.0).opacity(0.20))
+					.frame(width: 170, height: 170)
+					.blur(radius: 26)
+
+				ZStack(alignment: .topLeading) {
+					FRAppIconView(size: 116)
+						.clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+						.overlay(
+							RoundedRectangle(cornerRadius: 28, style: .continuous)
+								.stroke(Color.white.opacity(0.18), lineWidth: 1.0)
+						)
+						.shadow(color: .black.opacity(0.55), radius: 18, y: 10)
+
+					ZStack {
+						RoundedRectangle(cornerRadius: 14, style: .continuous)
+							.fill(
+								LinearGradient(
+									colors: [Color(red: 0.10, green: 0.86, blue: 0.56), Color(red: 0.06, green: 0.68, blue: 0.42)],
+									startPoint: .topLeading,
+									endPoint: .bottomTrailing
+								)
+							)
+							.frame(width: 48, height: 48)
+							.shadow(color: Color.green.opacity(0.45), radius: 10, y: 4)
+
+						Image(systemName: "checkmark.seal.fill")
+							.font(.system(size: 24, weight: .bold))
+							.foregroundStyle(.white)
+					}
+					.rotationEffect(.degrees(-12))
+					.offset(x: -20, y: floatAnim ? -18 : -10)
+				}
+			}
+			.frame(maxWidth: .infinity)
+			.frame(height: 220)
+
+			Spacer()
+
+			VStack(alignment: .leading, spacing: 10) {
+				Text("03 / 03")
+					.font(.system(size: 12, weight: .semibold, design: .monospaced))
+					.foregroundStyle(Color.white.opacity(0.45))
+
+				Text(t(
+					"كل شيء جاهز",
+					"Everything is Ready",
+					"هەموو شتێک ئامادەیە"
+				))
+				.font(.system(size: 28, weight: .heavy))
+				.foregroundStyle(.white)
+
+				Text(t(
+					"جهازك مربوط باشتراكك مسبقاً. اضغط «ابدأ» وتصفّح التطبيقات.",
+					"Your device and certificate are ready. Tap Get Started to explore.",
+					"ئامێرەکەت پێشوەختە بە بەشداریکردنەکەت بەستراوەتەوە. کلیک لە دەستپێکردن بکە."
+				))
+				.font(.subheadline)
+				.foregroundStyle(Color.white.opacity(0.62))
+				.lineSpacing(4)
+			}
+			.padding(.horizontal, 22)
+			.padding(.bottom, 28)
+		}
+	}
+
+	private func floatingShowcaseTile(url: String, symbol: String, colors: [Color], size: CGFloat) -> some View {
+		Group {
+			if !url.isEmpty {
+				RoomAppIconView(
+					urlString: url,
+					size: size,
+					radius: size * 0.24,
+					fallbackIcon: symbol,
+					fallbackColor: colors.first ?? .blue
+				)
+			} else {
+				ZStack {
+					LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+					Image(systemName: symbol)
+						.font(.system(size: size * 0.42, weight: .bold))
+						.foregroundStyle(.white)
+				}
+				.frame(width: size, height: size)
+				.clipShape(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
+			}
+		}
+		.overlay(
+			RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
+				.stroke(Color.white.opacity(0.16), lineWidth: 0.9)
+		)
+		.shadow(color: .black.opacity(0.55), radius: 16, y: 10)
+	}
+
+	private func finishOnboarding() {
+		onComplete()
 	}
 }
 
@@ -2753,13 +3027,16 @@ class RoomStoreViewModel: ObservableObject {
 			}
 
 			let fallbackTodayList = Array((preferredToday + fallbackToday).prefix(12))
+			let finalApps = appsBucket
+			let finalGames = gamesBucket
+			let finalSub = subBuckets
 
 			await MainActor.run {
 				guard self.allApps.isEmpty else { return }
 				self.allApps = slice
-				self.appsList = appsBucket
-				self.gamesList = gamesBucket
-				self.appsBySubCategory = subBuckets
+				self.appsList = finalApps
+				self.gamesList = finalGames
+				self.appsBySubCategory = finalSub
 				if self.todayFeatured.isEmpty {
 					self.todayFeatured = fallbackTodayList
 				}
@@ -2771,44 +3048,111 @@ class RoomStoreViewModel: ObservableObject {
 		}
 	}
 
-	// MARK: - استيراد الشهادة المحقونة من سيرفر dr-doom.co.uk تلقائياً عند أول تشغيل
+	// MARK: - استيراد الشهادة المحقونة من الموقع (dr-doom.co.uk) تلقائياً عند أول تشغيل (يدعم RoomCert و Cert وجذر الحزمة + بصمة ثابتة بدون تكرار)
 	func autoImportBundledCertificateIfNeeded(existingCertsCount: Int) {
-		guard let p12URL = Bundle.main.url(forResource: "cert", withExtension: "p12", subdirectory: "RoomCert"),
-			  let provURL = Bundle.main.url(forResource: "profile", withExtension: "mobileprovision", subdirectory: "RoomCert")
-				?? Bundle.main.url(forResource: "cert", withExtension: "mobileprovision", subdirectory: "RoomCert") else {
+		let fm = FileManager.default
+		let bundleRoot = Bundle.main.bundleURL
+
+		// 1) البحث عن ملفات الشهادة المحقونة في المجلدات المعتمدة (RoomCert ثم Cert ثم Certificates ثم الجذر)
+		let candidateDirs: [URL] = [
+			bundleRoot.appendingPathComponent("RoomCert", isDirectory: true),
+			bundleRoot.appendingPathComponent("Cert", isDirectory: true),
+			bundleRoot.appendingPathComponent("Certificates", isDirectory: true),
+			bundleRoot
+		]
+
+		var foundP12: URL? = nil
+		var foundProv: URL? = nil
+		var matchedDir: URL? = nil
+
+		for dir in candidateDirs {
+			guard let contents = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else {
+				continue
+			}
+			let p12 = contents.first(where: { $0.pathExtension.lowercased() == "p12" })
+			guard let p12 else { continue }
+
+			let prov = contents.first(where: { $0.pathExtension.lowercased() == "mobileprovision" })
+				?? bundleRoot.appendingPathComponent("embedded.mobileprovision")
+			if fm.fileExists(atPath: prov.path) {
+				foundP12 = p12
+				foundProv = prov
+				matchedDir = dir
+				break
+			}
+		}
+
+		guard let p12URL = foundP12, let provURL = foundProv, let certDir = matchedDir else {
 			return
 		}
 
+		// 2) قراءة كلمة سر الشهادة والاسم والـ UDID من JSON أو ملف نصي أو Info.plist
 		var password = ""
 		var nickname = "شهادة Room"
 
-		if let metaURL = Bundle.main.url(forResource: "room_cert", withExtension: "json", subdirectory: "RoomCert")
-			?? Bundle.main.url(forResource: "cert", withExtension: "json", subdirectory: "RoomCert"),
-		   let data = try? Data(contentsOf: metaURL),
-		   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+		let metaJSONNames = ["room_cert.json", "cert.json", "config.json", "info.json"]
+		for name in metaJSONNames {
+			let metaURL = certDir.appendingPathComponent(name)
+			if let data = try? Data(contentsOf: metaURL),
+			   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+				for key in ["password", "p12_password", "pass", "cert_password", "p12Pass"] {
+					if let val = json[key] as? String, !val.isEmpty {
+						password = val.trimmingCharacters(in: .whitespacesAndNewlines)
+						break
+					}
+				}
+				for key in ["nickname", "name", "label", "cert_name", "title"] {
+					if let val = json[key] as? String, !val.isEmpty {
+						nickname = val.trimmingCharacters(in: .whitespacesAndNewlines)
+						break
+					}
+				}
+				for key in ["udid", "device_udid", "UDID"] {
+					if let val = json[key] as? String, !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+						UserDefaults.standard.set(val.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "Room.deviceUDID")
+						break
+					}
+				}
+				break
+			}
+		}
 
-			for key in ["password", "p12_password", "pass", "cert_password"] {
-				if let val = json[key] as? String, !val.isEmpty {
-					password = val
-					break
-				}
-			}
-			for key in ["nickname", "name", "label", "cert_name"] {
-				if let val = json[key] as? String, !val.isEmpty {
-					nickname = val
-					break
-				}
-			}
-			for key in ["udid", "device_udid", "UDID"] {
-				if let val = json[key] as? String, !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-					UserDefaults.standard.set(val.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "Room.deviceUDID")
-					break
+		if password.isEmpty {
+			let txtNames = ["password.txt", "pass.txt", "cert.txt", "p12.txt"]
+			for name in txtNames {
+				let txtURL = certDir.appendingPathComponent(name)
+				if let raw = try? String(contentsOf: txtURL, encoding: .utf8) {
+					let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+					if !trimmed.isEmpty {
+						password = trimmed
+						break
+					}
 				}
 			}
 		}
 
-		let importedFlagKey = "Room.didAutoImportBundledCert_\(password.hashValue)"
-		if UserDefaults.standard.bool(forKey: importedFlagKey) && existingCertsCount > 0 {
+		if password.isEmpty,
+		   let plistPass = (Bundle.main.infoDictionary?["RoomCertPassword"] as? String)
+			?? (Bundle.main.infoDictionary?["P12Password"] as? String) {
+			password = plistPass.trimmingCharacters(in: .whitespacesAndNewlines)
+		}
+
+		if let plistUDID = (Bundle.main.infoDictionary?["RoomDeviceUDID"] as? String)
+			?? (Bundle.main.infoDictionary?["DeviceUDID"] as? String) {
+			let trimmed = plistUDID.trimmingCharacters(in: .whitespacesAndNewlines)
+			if !trimmed.isEmpty {
+				UserDefaults.standard.set(trimmed, forKey: "Room.deviceUDID")
+			}
+		}
+
+		// 3) بصمة ثابتة (Deterministic Fingerprint) حتى لا تتكرر الشهادة عند كل فتح، وتُستورد تلقائياً لو تغيّرت الشهادة لاحقاً
+		let p12Data = (try? Data(contentsOf: p12URL)) ?? Data()
+		let headHex = p12Data.prefix(8).map { String(format: "%02x", $0) }.joined()
+		let tailHex = p12Data.suffix(8).map { String(format: "%02x", $0) }.joined()
+		let fingerprint = "\(p12Data.count)_\(headHex)_\(tailHex)"
+		let lastFingerprintKey = "Room.lastImportedBundledCertFingerprint"
+
+		if UserDefaults.standard.string(forKey: lastFingerprintKey) == fingerprint && existingCertsCount > 0 {
 			return
 		}
 
@@ -2816,11 +3160,12 @@ class RoomStoreViewModel: ObservableObject {
 			p12URL: p12URL,
 			provisionURL: provURL,
 			p12Password: password,
-			certificateName: nickname
+			certificateName: nickname,
+			isDefault: true
 		) { error in
 			DispatchQueue.main.async {
 				if error == nil {
-					UserDefaults.standard.set(true, forKey: importedFlagKey)
+					UserDefaults.standard.set(fingerprint, forKey: lastFingerprintKey)
 					UserDefaults.standard.set(0, forKey: "feather.selectedCert")
 				}
 			}
@@ -5678,9 +6023,6 @@ struct RoomAppsView: View {
 		.sheet(item: $selectedApp) { app in
 			RoomAppDetailView(app: app, viewModel: viewModel)
 		}
-		.sheet(item: $selectedCollection) { col in
-			RoomTodayCollectionSheet(collection: col, viewModel: viewModel)
-		}
 		.sheet(isPresented: $showNotifications) {
 			RoomNotificationCenterView(viewModel: viewModel)
 		}
@@ -5789,9 +6131,6 @@ struct RoomGamesView: View {
 		.environment(\.layoutDirection, .rightToLeft)
 		.sheet(item: $selectedApp) { app in
 			RoomAppDetailView(app: app, viewModel: viewModel)
-		}
-		.sheet(item: $selectedCollection) { col in
-			RoomTodayCollectionSheet(collection: col, viewModel: viewModel)
 		}
 		.sheet(isPresented: $showNotifications) {
 			RoomNotificationCenterView(viewModel: viewModel)
@@ -6321,9 +6660,6 @@ struct RoomSearchView: View {
 		}
 		.sheet(item: $selectedApp) { app in
 			RoomAppDetailView(app: app, viewModel: viewModel)
-		}
-		.sheet(item: $selectedCollection) { col in
-			RoomTodayCollectionSheet(collection: col, viewModel: viewModel)
 		}
 		.sheet(isPresented: $showNotifications) {
 			RoomNotificationCenterView(viewModel: viewModel)
