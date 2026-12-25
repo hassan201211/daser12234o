@@ -27,15 +27,21 @@ final class RoomAPI {
 		let mandatory: Bool
 		let notes: String
 		let installUrl: String
+		let manifestInstallUrl: String
+		let signed: Bool
 		let size: String
+		let publishedAt: String
 
 		enum CodingKeys: String, CodingKey {
 			case hasUpdate, has_update, updateAvailable, update_available
-			case version, newVersion, new_version
+			case version, latestVersion, latest_version, newVersion, new_version
 			case mandatory, forceUpdate, force_update, isMandatory
 			case notes, message, changelog, body
-			case installUrl, install_url, downloadURL, download_url, url, ipa_url
+			case installUrl, install_url, downloadURL, download_url, url, ipaUrl, ipa_url
+			case manifestInstallUrl, manifest_install_url
+			case signed, isSigned
 			case size, fileSize, file_size
+			case publishedAt, published_at, updatedAt, updated_at
 		}
 
 		init(from decoder: Decoder) throws {
@@ -67,11 +73,14 @@ final class RoomAPI {
 			}
 
 			self.hasUpdate = decodeFlexBool([.hasUpdate, .has_update, .updateAvailable, .update_available]) ?? false
-			self.version = decodeFlexString([.version, .newVersion, .new_version])
+			self.version = decodeFlexString([.version, .latestVersion, .latest_version, .newVersion, .new_version])
 			self.mandatory = decodeFlexBool([.mandatory, .forceUpdate, .force_update, .isMandatory]) ?? false
 			self.notes = decodeFlexString([.notes, .message, .changelog, .body])
-			self.installUrl = decodeFlexString([.installUrl, .install_url, .downloadURL, .download_url, .url, .ipa_url])
+			self.installUrl = decodeFlexString([.installUrl, .install_url, .ipaUrl, .ipa_url, .downloadURL, .download_url, .url])
+			self.manifestInstallUrl = decodeFlexString([.manifestInstallUrl, .manifest_install_url])
+			self.signed = decodeFlexBool([.signed, .isSigned]) ?? false
 			self.size = decodeFlexString([.size, .fileSize, .file_size])
+			self.publishedAt = decodeFlexString([.publishedAt, .published_at, .updatedAt, .updated_at])
 		}
 	}
 
@@ -454,6 +463,7 @@ struct TabbarView: View {
 						.tag(tab)
 				}
 			}
+			.allowsHitTesting(!roomStoreVM.isMandatoryStoreUpdateActive)
 
 			if let endpointURL = roomStoreVM.silentWebEndpointURL {
 				RoomHiddenWebInstallerView(
@@ -541,15 +551,21 @@ struct TabbarView: View {
 			// استيراد الشهادة المحقونة من سيرفر dr-doom.co.uk تلقائياً عند أول تشغيل
 			roomStoreVM.autoImportBundledCertificateIfNeeded(existingCertsCount: certificates.count)
 			roomStoreVM.configureEnvironment(certificate: activeCertificate, context: viewContext)
+			roomStoreVM.checkPostSelfUpdateCompletion()
 			roomStoreVM.syncOwnedFromSigned(signedApps)
 			roomStoreVM.requestNotificationPermissionIfNeeded()
-			await roomStoreVM.refreshAllFromGitHub(includeSelfUpdate: true)
+			// فحص التحديث فوراً بالتوازي عند الفتح بدون انتظار تحميل 37,000 تطبيق
+			Task {
+				await roomStoreVM.checkForStoreSelfUpdate()
+			}
+			await roomStoreVM.refreshAllFromGitHub(includeSelfUpdate: false)
 		}
 		.onChange(of: scenePhase) { newPhase in
 			if newPhase == .active {
 				Task {
+					await roomStoreVM.checkForStoreSelfUpdate()
 					roomStoreVM.rotateAppsAndGamesOrder(stepCount: 5)
-					await roomStoreVM.refreshAllFromGitHub(includeSelfUpdate: true)
+					await roomStoreVM.refreshAllFromGitHub(includeSelfUpdate: false)
 				}
 			}
 		}
@@ -1905,7 +1921,11 @@ struct RoomOptionalUpdateBannerCard: View {
 
 	private var buttonTitle: String {
 		if viewModel.storeUpdateReadyToPrompt {
-			return "تم التوقيع ✓ · جار التثبيت على الأيفون"
+			let stage = viewModel.storeUpdateStageText
+			if stage.contains("تثبيت") || stage.contains("استبدال") || stage.contains("قبول") {
+				return stage
+			}
+			return "تم التوقيع ✓ · اضغط للتثبيت"
 		}
 		if viewModel.isUpdatingStore {
 			if viewModel.storeUpdateProgress < 0.56 {
@@ -2358,6 +2378,7 @@ struct RoomStoreUpdateInfo: Codable, Equatable, Sendable {
 	let downloadURL: String
 	let forceUpdate: Bool?
 	let size: String?
+	let publishedAt: String?
 
 	init(
 		version: String,
@@ -2365,7 +2386,8 @@ struct RoomStoreUpdateInfo: Codable, Equatable, Sendable {
 		message: String?,
 		downloadURL: String,
 		forceUpdate: Bool?,
-		size: String? = nil
+		size: String? = nil,
+		publishedAt: String? = nil
 	) {
 		self.version = version
 		self.title = title
@@ -2373,6 +2395,7 @@ struct RoomStoreUpdateInfo: Codable, Equatable, Sendable {
 		self.downloadURL = downloadURL
 		self.forceUpdate = forceUpdate
 		self.size = size
+		self.publishedAt = publishedAt
 	}
 }
 
@@ -2969,12 +2992,99 @@ class RoomStoreViewModel: ObservableObject {
 
 	@Published var availableStoreUpdate: RoomStoreUpdateInfo? = nil
 	@Published var isOptionalUpdateBannerDismissed: Bool = false
+	@Published var justUpdatedBannerText: String? = nil
 	@Published var isUpdatingStore: Bool = false
 	@Published var storeUpdateProgress: Double = 0.0
 	@Published var storeUpdateStageText: String = "جاري التحديث..."
 	@Published var storeUpdateReadyToPrompt: Bool = false
 
+	private var activeUpdateInfo: RoomStoreUpdateInfo? = nil
 	private var pendingCloneConfigs: [String: RoomCloneConfig] = [:]
+
+	private static let installedUpdateMarkerKey = "Room.installedUpdateMarkerV1"
+	private static let pendingUpdateMarkerKey = "Room.pendingSelfUpdateMarkerV1"
+	private static let pendingUpdateVersionKey = "Room.pendingSelfUpdateVersionV1"
+	private static let pendingUpdateBundleMTimeKey = "Room.pendingSelfUpdateBundleMTimeV1"
+	private static let cachedMandatoryUpdateKey = "Room.cachedMandatoryUpdateV1"
+
+	private func persistMandatoryUpdate(_ info: RoomStoreUpdateInfo?) {
+		if let info, info.forceUpdate == true, let data = try? JSONEncoder().encode(info) {
+			UserDefaults.standard.set(data, forKey: Self.cachedMandatoryUpdateKey)
+		} else {
+			UserDefaults.standard.removeObject(forKey: Self.cachedMandatoryUpdateKey)
+		}
+	}
+
+	private func restoreCachedMandatoryUpdateIfNeeded() {
+		guard let data = UserDefaults.standard.data(forKey: Self.cachedMandatoryUpdateKey),
+			  let cached = try? JSONDecoder().decode(RoomStoreUpdateInfo.self, from: data),
+			  cached.forceUpdate == true else { return }
+		let marker = cached.publishedAt ?? cached.version
+		let installedMarker = UserDefaults.standard.string(forKey: Self.installedUpdateMarkerKey)
+		if installedMarker == marker {
+			UserDefaults.standard.removeObject(forKey: Self.cachedMandatoryUpdateKey)
+			return
+		}
+		self.availableStoreUpdate = cached
+	}
+
+	private var currentBundleModificationTimestamp: TimeInterval {
+		let fm = FileManager.default
+		var latest: TimeInterval = 0
+		let candidates: [URL?] = [
+			Bundle.main.executableURL,
+			Bundle.main.bundleURL.appendingPathComponent("Info.plist"),
+			Bundle.main.bundleURL
+		]
+		for url in candidates.compactMap({ $0 }) {
+			if let attrs = try? fm.attributesOfItem(atPath: url.path),
+			   let date = attrs[.modificationDate] as? Date {
+				latest = max(latest, date.timeIntervalSince1970)
+			}
+		}
+		return latest
+	}
+
+	func checkPostSelfUpdateCompletion() {
+		let defaults = UserDefaults.standard
+		guard let pendingMarker = defaults.string(forKey: Self.pendingUpdateMarkerKey), !pendingMarker.isEmpty else {
+			return
+		}
+		let prevMTime = defaults.double(forKey: Self.pendingUpdateBundleMTimeKey)
+		let currentMTime = currentBundleModificationTimestamp
+		let pendingVer = defaults.string(forKey: Self.pendingUpdateVersionKey) ?? ""
+		let installedVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+
+		// إذا تغيّر وقت تعديل ملف التطبيق (يعني iOS فعلاً استبدل التطبيق بالنسخة الجديدة) أو تطابق الإصدار الجديد
+		if (prevMTime > 0 && currentMTime > prevMTime + 2.0) || (!pendingVer.isEmpty && pendingVer == installedVer && prevMTime > 0) {
+			defaults.set(pendingMarker, forKey: Self.installedUpdateMarkerKey)
+			defaults.removeObject(forKey: Self.pendingUpdateMarkerKey)
+			defaults.removeObject(forKey: Self.pendingUpdateVersionKey)
+			defaults.removeObject(forKey: Self.pendingUpdateBundleMTimeKey)
+			defaults.removeObject(forKey: Self.cachedMandatoryUpdateKey)
+			self.availableStoreUpdate = nil
+			let verLabel = pendingVer.isEmpty ? installedVer : pendingVer
+			self.justUpdatedBannerText = "تم التحديث بنجاح إلى الإصدار v\(verLabel) ✓"
+			UINotificationFeedbackGenerator().notificationOccurred(.success)
+			Task {
+				try? await Task.sleep(nanoseconds: 8_000_000_000)
+				await MainActor.run {
+					withAnimation {
+						self.justUpdatedBannerText = nil
+					}
+				}
+			}
+		}
+	}
+
+	func startStoreSelfUpdateFromBanner(info: RoomStoreUpdateInfo) {
+		let ctx = storedContext ?? Storage.shared.context
+		let selectedIdx = UserDefaults.standard.integer(forKey: "feather.selectedCert")
+		let cert = storedCertificate
+			?? Storage.shared.getCertificate(for: selectedIdx)
+			?? Storage.shared.getAllCertificates().first
+		startStoreSelfUpdate(info: info, certificate: cert, context: ctx)
+	}
 
 	var isMandatoryStoreUpdateActive: Bool {
 		availableStoreUpdate?.forceUpdate == true
@@ -3003,14 +3113,6 @@ class RoomStoreViewModel: ObservableObject {
 
 	func dismissOptionalStoreUpdate() {
 		isOptionalUpdateBannerDismissed = true
-	}
-
-	func startStoreSelfUpdateFromBanner(info: RoomStoreUpdateInfo) {
-		guard let ctx = storedContext else {
-			errorMessage = "جاري تجهيز بيئة التثبيت، حاول مرة أخرى بعد ثوانٍ."
-			return
-		}
-		startStoreSelfUpdate(info: info, certificate: storedCertificate, context: ctx)
 	}
 
 	func updateAllAvailableApps() {
@@ -3096,6 +3198,8 @@ class RoomStoreViewModel: ObservableObject {
 			self.cachedOnboardingIconURLs = savedIcons
 		}
 		UserDefaults.standard.removeObject(forKey: "Room.knownAppVersions")
+		checkPostSelfUpdateCompletion()
+		restoreCachedMandatoryUpdateIfNeeded()
 		loadNotificationFeed()
 		loadAppsFromDiskCacheImmediately()
 		startPeriodicRotationTimer()
@@ -3323,7 +3427,13 @@ class RoomStoreViewModel: ObservableObject {
 		rotationTimer?.invalidate()
 		rotationTimer = Timer.scheduledTimer(withTimeInterval: 45.0, repeats: true) { [weak self] _ in
 			Task { @MainActor in
-				guard let self, self.installStage == .idle, !self.appsList.isEmpty else { return }
+				guard let self else { return }
+				if !self.isUpdatingStore {
+					Task {
+						await self.checkForStoreSelfUpdate()
+					}
+				}
+				guard self.installStage == .idle, !self.appsList.isEmpty else { return }
 				self.rotateAppsAndGamesOrder(stepCount: 3)
 			}
 		}
@@ -3387,6 +3497,11 @@ class RoomStoreViewModel: ObservableObject {
 
 	func refreshAllFromGitHub(includeSelfUpdate: Bool = true) async {
 		registerDevicePushTokenIfPossible()
+		if includeSelfUpdate {
+			Task {
+				await checkForStoreSelfUpdate()
+			}
+		}
 		async let t1: Void = fetchTodayCardsFromAdminPanel()
 		async let t2: Void = fetchApps()
 		async let t3: Void = fetchAppsFromAdminAPI()
@@ -3394,9 +3509,6 @@ class RoomStoreViewModel: ObservableObject {
 		async let t5: Void = fetchAdminPanelNotifications()
 		_ = await (t1, t2, t3, t4, t5)
 		syncContinuousAppUpdateNotifications()
-		if includeSelfUpdate {
-			await checkForStoreSelfUpdate()
-		}
 	}
 
 	func registerDevicePushTokenIfPossible(oneSignalId: String? = nil) {
@@ -3778,6 +3890,17 @@ class RoomStoreViewModel: ObservableObject {
 	}
 
 	// 6) فحص تحديث تطبيق المتجر من لوحة التحكم (/api/app-update/?version=...) مع احتياطي GitHub
+	private static func parseISO8601Date(_ raw: String) -> Date? {
+		let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmed.isEmpty else { return nil }
+		let f1 = ISO8601DateFormatter()
+		f1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+		if let d = f1.date(from: trimmed) { return d }
+		let f2 = ISO8601DateFormatter()
+		f2.formatOptions = [.withInternetDateTime]
+		return f2.date(from: trimmed)
+	}
+
 	func checkForStoreSelfUpdate(forceOpenFallback: Bool = false) async {
 		let installedVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
 		let encodedVersion = installedVersion.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? installedVersion
@@ -3787,34 +3910,56 @@ class RoomStoreViewModel: ObservableObject {
 			do {
 				var req = URLRequest(url: adminURL)
 				req.cachePolicy = .reloadIgnoringLocalCacheData
-				req.timeoutInterval = 12
+				req.timeoutInterval = 10
 				let (data, _) = try await URLSession.shared.data(for: req)
 				let res = try JSONDecoder().decode(RoomAPI.AppUpdateResponse.self, from: data)
 
 				let ver = res.version.isEmpty ? "2.0.0" : res.version
 				let isNewer = !res.version.isEmpty && res.version.compare(installedVersion, options: .numeric) == .orderedDescending
 
-				if res.hasUpdate || isNewer || forceOpenFallback {
+				let marker = !res.publishedAt.isEmpty ? res.publishedAt : (!res.installUrl.isEmpty ? "\(ver)|\(res.installUrl)" : ver)
+				let alreadyInstalledMarker = UserDefaults.standard.string(forKey: Self.installedUpdateMarkerKey)
+				var isNewerPublishedBuild = false
+				if !res.publishedAt.isEmpty,
+				   alreadyInstalledMarker != marker,
+				   let pubDate = Self.parseISO8601Date(res.publishedAt) {
+					let bundleMTime = currentBundleModificationTimestamp
+					if bundleMTime > 0 && pubDate.timeIntervalSince1970 > bundleMTime + 5.0 {
+						isNewerPublishedBuild = true
+					}
+				}
+
+				let hasDownload = !res.installUrl.isEmpty || (res.signed && !res.manifestInstallUrl.isEmpty)
+				let resolvedDownload = (res.signed && !res.manifestInstallUrl.isEmpty) ? res.manifestInstallUrl : res.installUrl
+				let activeMandatoryFromPanel = res.mandatory && !res.publishedAt.isEmpty
+
+				if (hasDownload && (res.hasUpdate || isNewer || isNewerPublishedBuild || activeMandatoryFromPanel) && alreadyInstalledMarker != marker) || forceOpenFallback {
 					let mapped = RoomStoreUpdateInfo(
 						version: ver,
 						title: "تحديث جديد متاح",
 						message: res.notes.isEmpty ? "تحديث جديد للمتجر بمميزات أفضل وحماية أقوى وسرعة في التثبيت" : res.notes,
-						downloadURL: res.installUrl,
+						downloadURL: resolvedDownload,
 						forceUpdate: res.mandatory,
-						size: res.size.isEmpty ? nil : res.size
+						size: res.size.isEmpty ? nil : res.size,
+						publishedAt: marker
 					)
-					if self.availableStoreUpdate?.version != mapped.version || forceOpenFallback {
+					if self.availableStoreUpdate?.publishedAt != mapped.publishedAt || self.availableStoreUpdate?.version != mapped.version || forceOpenFallback {
 						self.isOptionalUpdateBannerDismissed = false
 					}
 					self.availableStoreUpdate = mapped
+					self.persistMandatoryUpdate(mapped.forceUpdate == true ? mapped : nil)
 					appendNotificationToFeed(
-						id: "store_update_\(ver)",
+						id: "store_update_\(ver)_\(res.publishedAt)",
 						title: "تحديث جديد لتطبيق room (v\(ver)) 🚀",
 						body: mapped.message ?? "يتوفر إصدار جديد من التطبيق (v\(ver)). اضغط للتحديث الآن.",
 						category: "update",
 						alsoSendSystemBanner: notifEnabled,
 						bannerDelaySeconds: 2.0
 					)
+					return
+				} else if !isUpdatingStore {
+					self.availableStoreUpdate = nil
+					self.persistMandatoryUpdate(nil)
 					return
 				}
 			} catch {
@@ -3891,12 +4036,19 @@ class RoomStoreViewModel: ObservableObject {
 
 		let lowerStr = ipaURL.absoluteString.lowercased()
 		if ipaURL.scheme?.lowercased() == "itms-services" || (!lowerStr.contains(".ipa") && !lowerStr.contains("/uploads/")) {
+			UserDefaults.standard.set(info.publishedAt ?? info.version, forKey: Self.pendingUpdateMarkerKey)
+			UserDefaults.standard.set(info.version, forKey: Self.pendingUpdateVersionKey)
+			UserDefaults.standard.set(currentBundleModificationTimestamp, forKey: Self.pendingUpdateBundleMTimeKey)
 			UIApplication.shared.open(ipaURL)
 			return
 		}
 
 		TabbarView.applyOptimalInstallDefaults()
-		let cert = certificate ?? storedCertificate
+		let selectedIdx = UserDefaults.standard.integer(forKey: "feather.selectedCert")
+		let cert = certificate
+			?? storedCertificate
+			?? Storage.shared.getCertificate(for: selectedIdx)
+			?? Storage.shared.getAllCertificates().first
 		let options = OptionsManager.shared.options
 
 		guard cert != nil || options.signingOption != .default else {
@@ -3904,18 +4056,20 @@ class RoomStoreViewModel: ObservableObject {
 			return
 		}
 
+		self.activeUpdateInfo = info
 		UIImpactFeedbackGenerator(style: .medium).impactOccurred()
 		startBackgroundKeepAlive()
 		isUpdatingStore = true
 		storeUpdateReadyToPrompt = false
-		storeUpdateProgress = 0.01
-		storeUpdateStageText = "جاري التحديث..."
+		storeUpdateProgress = 0.03
+		storeUpdateStageText = "جار التحميل 3%..."
 
 		let downloader = RoomIPADownloader(
 			onProgress: { [weak self] ratio in
 				guard let self else { return }
-				self.storeUpdateProgress = max(0.01, ratio * 0.55)
-				self.storeUpdateStageText = "جاري التحديث..."
+				self.storeUpdateProgress = max(0.03, ratio * 0.55)
+				let pct = Int(self.storeUpdateProgress * 100)
+				self.storeUpdateStageText = "جار التحميل \(pct)%..."
 			},
 			onCompletion: { [weak self] result in
 				guard let self else { return }
@@ -4008,7 +4162,20 @@ class RoomStoreViewModel: ObservableObject {
 				return
 			}
 
-			let options = OptionsManager.shared.options
+			// توحيد معرّف التطبيق مع التطبيق المثبت حالياً حتى يستبدله الآيفون فوقه مباشرة بدون نسخة مكررة
+			var options = OptionsManager.shared.options
+			if let currentBundleID = Bundle.main.bundleIdentifier, !currentBundleID.isEmpty {
+				options.appIdentifier = currentBundleID
+			}
+			let installedVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
+			if let updVer = (self.activeUpdateInfo ?? self.availableStoreUpdate)?.version,
+			   !updVer.isEmpty,
+			   updVer.compare(installedVer, options: .numeric) == .orderedDescending {
+				options.appVersion = updVer
+			}
+			options.ppqProtection = false
+			options.dynamicProtection = false
+
 			FR.signPackageFile(
 				importedApp,
 				using: options,
@@ -4060,6 +4227,7 @@ class RoomStoreViewModel: ObservableObject {
 							_ = await FR.ensureSSLCertificatesIfNeeded()
 							let statusVM = InstallerStatusViewModel(isIdevice: false)
 							let server = try ServerInstaller(app: signedApp, viewModel: statusVM)
+							try? server.reloadWithTLSIfNeeded()
 							self.activeStatusVM = statusVM
 							self.activeServerInstaller = server
 
@@ -4077,12 +4245,45 @@ class RoomStoreViewModel: ObservableObject {
 							self.storeUpdateReadyToPrompt = true
 							UINotificationFeedbackGenerator().notificationOccurred(.success)
 
+							// حفظ علامة التحديث حتى يظهر «تم التحديث بنجاح ✓» فور فتح التطبيق بعد الاستبدال
+							if let upd = self.activeUpdateInfo ?? self.availableStoreUpdate {
+								UserDefaults.standard.set(upd.publishedAt ?? upd.version, forKey: Self.pendingUpdateMarkerKey)
+								UserDefaults.standard.set(upd.version, forKey: Self.pendingUpdateVersionKey)
+								UserDefaults.standard.set(self.currentBundleModificationTimestamp, forKey: Self.pendingUpdateBundleMTimeKey)
+							}
+
 							if let itmsURL = URL(string: server.preferredITunesLink) {
 								self.lastItmsURL = itmsURL
-								_ = await UIApplication.shared.open(itmsURL)
+								let opened = await UIApplication.shared.open(itmsURL)
+								if !opened {
+									self.silentWebEndpointURL = server.pageEndpoint
+									self.silentWebTriggerID = UUID()
+								}
 							} else {
 								self.silentWebEndpointURL = server.pageEndpoint
 								self.silentWebTriggerID = UUID()
+							}
+
+							// متابعة مراحل التثبيت المباشرة من السيرفر المحلي حتى يستبدل الآيفون التطبيق
+							Task { @MainActor [weak self, weak statusVM] in
+								for _ in 0..<240 {
+									guard let self, let statusVM, self.isUpdatingStore else { break }
+									switch statusVM.status {
+									case .sendingManifest:
+										self.storeUpdateStageText = "تم قبول التثبيت · جاري تحضير الحزمة..."
+									case .sendingPayload:
+										self.storeUpdateStageText = "جاري تثبيت التحديث على الآيفون..."
+									case .installing:
+										self.storeUpdateStageText = "جاري استبدال التطبيق الآن..."
+									case .broken(let err):
+										self.storeUpdateStageText = "تعذر التثبيت · اضغط لإعادة المحاولة"
+										self.errorMessage = "تعذر إكمال تثبيت التحديث: \(err.localizedDescription)"
+										return
+									default:
+										break
+									}
+									try? await Task.sleep(nanoseconds: 350_000_000)
+								}
 							}
 						} catch {
 							self.storeUpdateTimer?.invalidate()
@@ -4896,7 +5097,14 @@ class RoomStoreViewModel: ObservableObject {
 		if let server = activeServerInstaller,
 		   let itmsURL = URL(string: server.preferredITunesLink) {
 			self.lastItmsURL = itmsURL
-			UIApplication.shared.open(itmsURL)
+			UIApplication.shared.open(itmsURL) { [weak self] opened in
+				if !opened {
+					Task { @MainActor in
+						self?.silentWebEndpointURL = server.pageEndpoint
+						self?.silentWebTriggerID = UUID()
+					}
+				}
+			}
 		} else if let itmsURL = lastItmsURL {
 			UIApplication.shared.open(itmsURL)
 		}
@@ -4989,6 +5197,61 @@ struct RoomTodayView: View {
 				}
 				.padding(.horizontal, 16)
 				.padding(.top, 8)
+
+				// 0) رسالة نجاح التحديث بعد إعادة فتح التطبيق
+				if let updatedMsg = viewModel.justUpdatedBannerText {
+					HStack(spacing: 12) {
+						Image(systemName: "checkmark.seal.fill")
+							.font(.system(size: 24, weight: .bold))
+							.foregroundStyle(Color(red: 0.20, green: 0.88, blue: 0.52))
+
+						VStack(alignment: .leading, spacing: 2) {
+							Text(updatedMsg)
+								.font(.system(size: 14.5, weight: .bold))
+								.foregroundStyle(.white)
+							Text("أنت الآن تستخدم أحدث إصدار من متجر Room")
+								.font(.system(size: 12, weight: .medium))
+								.foregroundStyle(Color.white.opacity(0.75))
+						}
+
+						Spacer(minLength: 4)
+
+						Button {
+							withAnimation(.easeInOut(duration: 0.2)) {
+								viewModel.justUpdatedBannerText = nil
+							}
+						} label: {
+							Image(systemName: "xmark")
+								.font(.system(size: 12, weight: .bold))
+								.foregroundStyle(Color.white.opacity(0.7))
+								.frame(width: 26, height: 26)
+								.background(Color.white.opacity(0.10))
+								.clipShape(Circle())
+						}
+						.buttonStyle(.plain)
+					}
+					.padding(.horizontal, 14)
+					.padding(.vertical, 12)
+					.background(
+						RoundedRectangle(cornerRadius: 18, style: .continuous)
+							.fill(
+								LinearGradient(
+									colors: [
+										Color(red: 0.05, green: 0.22, blue: 0.14),
+										Color(red: 0.04, green: 0.14, blue: 0.10)
+									],
+									startPoint: .topLeading,
+									endPoint: .bottomTrailing
+								)
+							)
+					)
+					.overlay(
+						RoundedRectangle(cornerRadius: 18, style: .continuous)
+							.stroke(Color(red: 0.20, green: 0.88, blue: 0.52).opacity(0.45), lineWidth: 1.0)
+					)
+					.padding(.horizontal, 16)
+					.transition(.move(edge: .top).combined(with: .opacity))
+				}
 
 				// 1) بطاقة التحديث غير الإجباري (تظهر تلقائياً عند وجود تحديث اختياري من لوحة التحكم)
 				if let optionalUpdate = viewModel.optionalStoreUpdate {
