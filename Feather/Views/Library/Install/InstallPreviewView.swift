@@ -109,9 +109,30 @@ struct InstallPreviewView: View {
 		}
 	}
 	
+	private var arabicStatusTitle: String {
+		switch viewModel.status {
+		case .none:
+			return "جاري تجهيز التطبيق..."
+		case .ready:
+			return "جاهز للتثبيت"
+		case .sendingManifest:
+			return "تم قبول التثبيت..."
+		case .sendingPayload:
+			return "جاري إرسال التطبيق..."
+		case .installing:
+			return "جاري التثبيت على الآيفون..."
+		case .completed:
+			return "تم التثبيت بنجاح ✓"
+		case .broken:
+			return "تعذر إكمال التثبيت"
+		}
+	}
+
 	@ViewBuilder
 	private func _status() -> some View {
-		Label(viewModel.statusLabel, systemImage: viewModel.statusImage)
+		Label(arabicStatusTitle, systemImage: viewModel.statusImage)
+			.font(.system(size: 14, weight: .bold))
+			.foregroundStyle(.white)
 			.padding()
 			.labelStyle(.titleAndIcon)
 			.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
@@ -125,7 +146,13 @@ struct InstallPreviewView: View {
 				Button {
 					UIApplication.openApp(with: app.identifier ?? "")
 				} label: {
-					NBButton("Open", systemImage: "", style: .text)
+					Text("فتح")
+						.font(.system(size: 14, weight: .bold))
+						.foregroundStyle(.white)
+						.padding(.horizontal, 18)
+						.padding(.vertical, 8)
+						.background(Color(red: 0.14, green: 0.64, blue: 1.0))
+						.clipShape(Capsule())
 				}
 				.padding()
 				.compatTransition()
@@ -135,7 +162,13 @@ struct InstallPreviewView: View {
 						UIApplication.shared.open(url)
 					}
 				} label: {
-					NBButton("تثبيت الآن", systemImage: "", style: .text)
+					Text("تثبيت الآن")
+						.font(.system(size: 14, weight: .bold))
+						.foregroundStyle(.white)
+						.padding(.horizontal, 18)
+						.padding(.vertical, 8)
+						.background(Color(red: 0.14, green: 0.64, blue: 1.0))
+						.clipShape(Capsule())
 				}
 				.padding()
 				.compatTransition()

@@ -215,9 +215,9 @@ enum FR {
 		let lastSource = UserDefaults.standard.string(forKey: sslSourceURLKey) ?? ""
 		let age = Date().timeIntervalSince1970 - lastUpdated
 
+		// نحتفظ بالكاش فقط إذا كان من دومينك الأساسي dr-doom.co.uk وصالح، وإلا نفحص dr-doom.co.uk فوراً بكل تشغيل
 		let isFreshPrimary = hasFiles && lastSource == primarySSLPackURL && age < (15 * 24 * 3600)
-		let isFreshFallback = hasFiles && lastSource != primarySSLPackURL && age < (6 * 3600)
-		if isFreshPrimary || isFreshFallback {
+		if isFreshPrimary {
 			return true
 		}
 

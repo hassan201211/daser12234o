@@ -626,30 +626,50 @@ struct RoomFloatingGlassTabBar: View {
 		TabEnum.defaultTabs.filter { $0 != .search }
 	}
 
-	private let activeAccent = Color(red: 0.34, green: 0.96, blue: 0.56)
+	private let activeAccent = Color(red: 0.16, green: 0.68, blue: 1.0)
 
 	var body: some View {
 		HStack(spacing: 12) {
-			// الكبسولة الزجاجية الرئيسية للتبويبات الأربعة (اليوم - التطبيقات - المصادر - الألعاب)
+			// الكبسولة الزجاجية الشفافة (Liquid Glass) للتبويبات الأربعة (اليوم - التطبيقات - المصادر - الألعاب)
 			HStack(spacing: 2) {
 				ForEach(mainTabs, id: \.self) { tab in
 					let isSelected = (selectedTab == tab)
 					Button {
 						guard selectedTab != tab else { return }
 						UIImpactFeedbackGenerator(style: .light).impactOccurred()
-						withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
+						withAnimation(.spring(response: 0.32, dampingFraction: 0.74)) {
 							selectedTab = tab
 						}
 					} label: {
 						ZStack {
 							if isSelected {
 								Capsule(style: .continuous)
-									.fill(activeAccent.opacity(0.16))
+									.fill(
+										LinearGradient(
+											colors: [
+												Color.black.opacity(0.42),
+												Color.black.opacity(0.28)
+											],
+											startPoint: .top,
+											endPoint: .bottom
+										)
+									)
 									.overlay(
 										Capsule(style: .continuous)
-											.stroke(activeAccent.opacity(0.45), lineWidth: 0.85)
+											.stroke(
+												LinearGradient(
+													colors: [
+														Color.white.opacity(0.48),
+														Color.white.opacity(0.08),
+														Color.white.opacity(0.26)
+													],
+													startPoint: .topLeading,
+													endPoint: .bottomTrailing
+												),
+												lineWidth: 0.9
+											)
 									)
-									.shadow(color: activeAccent.opacity(0.25), radius: 8, y: 2)
+									.shadow(color: Color.black.opacity(0.28), radius: 8, y: 2)
 									.matchedGeometryEffect(id: "room_active_tab_pill", in: tabHighlightNS)
 							}
 
@@ -671,7 +691,8 @@ struct RoomFloatingGlassTabBar: View {
 									.font(.system(size: 10.5, weight: isSelected ? .bold : .medium))
 									.lineLimit(1)
 							}
-							.foregroundStyle(isSelected ? activeAccent : Color.white.opacity(0.90))
+							.foregroundStyle(isSelected ? activeAccent : Color.white.opacity(0.94))
+							.scaleEffect(isSelected ? 1.03 : 1.0)
 							.padding(.vertical, 8)
 							.frame(maxWidth: .infinity)
 						}
@@ -688,26 +709,39 @@ struct RoomFloatingGlassTabBar: View {
 					Capsule(style: .continuous)
 						.fill(.ultraThinMaterial)
 					Capsule(style: .continuous)
-						.fill(Color(red: 0.05, green: 0.07, blue: 0.10).opacity(0.76))
+						.fill(
+							LinearGradient(
+								colors: [
+									Color.white.opacity(0.10),
+									Color.black.opacity(0.26)
+								],
+								startPoint: .top,
+								endPoint: .bottom
+							)
+						)
 				}
 			)
 			.overlay(
 				Capsule(style: .continuous)
 					.stroke(
 						LinearGradient(
-							colors: [activeAccent.opacity(0.32), Color.white.opacity(0.08), Color.white.opacity(0.16)],
-							startPoint: .top,
-							endPoint: .bottom
+							colors: [
+								Color.white.opacity(0.45),
+								Color.white.opacity(0.08),
+								Color.white.opacity(0.26)
+							],
+							startPoint: .topLeading,
+							endPoint: .bottomTrailing
 						),
-						lineWidth: 0.9
+						lineWidth: 1.0
 					)
 			)
-			.shadow(color: Color.black.opacity(0.50), radius: 18, y: 8)
+			.shadow(color: Color.black.opacity(0.42), radius: 18, y: 8)
 
-			// زر البحث الدائري المستقل بجانب الشريط الزجاجي
+			// زر البحث الدائري الزجاجي المستقل بجانب الشريط
 			Button {
 				UIImpactFeedbackGenerator(style: .light).impactOccurred()
-				withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
+				withAnimation(.spring(response: 0.32, dampingFraction: 0.74)) {
 					selectedTab = .search
 				}
 			} label: {
@@ -716,7 +750,11 @@ struct RoomFloatingGlassTabBar: View {
 					Circle()
 						.fill(.ultraThinMaterial)
 					Circle()
-						.fill(isSearchActive ? activeAccent.opacity(0.22) : Color(red: 0.05, green: 0.07, blue: 0.10).opacity(0.76))
+						.fill(
+							isSearchActive
+								? activeAccent.opacity(0.24)
+								: Color.black.opacity(0.24)
+						)
 					Image(systemName: "magnifyingglass")
 						.font(.system(size: 22, weight: .semibold))
 						.foregroundStyle(isSearchActive ? activeAccent : .white)
@@ -727,7 +765,7 @@ struct RoomFloatingGlassTabBar: View {
 						.stroke(
 							LinearGradient(
 								colors: [
-									isSearchActive ? activeAccent.opacity(0.75) : activeAccent.opacity(0.28),
+									isSearchActive ? activeAccent.opacity(0.75) : Color.white.opacity(0.45),
 									Color.white.opacity(0.10)
 								],
 								startPoint: .top,

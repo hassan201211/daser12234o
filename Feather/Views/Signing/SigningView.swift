@@ -45,85 +45,146 @@ struct SigningView: View {
 		__temporaryCertificate = State(initialValue: storedCert)
 	}
 		
+	@State private var _isAdvancedExpanded = false
+
+	private let accentBlue = Color(red: 0.14, green: 0.64, blue: 1.0)
+
 	// MARK: Body
 	var body: some View {
-		NBNavigationView("", displayMode: .inline) {
-			Form {
-				_customizationOptions(for: app)
-				_cert()
-				_customizationProperties(for: app)
-				
-				// horrible
-				Rectangle()
-					.foregroundStyle(.clear)
-					.frame(height: 30)
-					.listRowBackground(EmptyView())
-			}
-			.overlay {
-				VStack(spacing: 0) {
-					Spacer()
-					NBVariableBlurView()
-						.frame(height: UIDevice.current.userInterfaceIdiom == .pad ? 96 : 116)
-						.rotationEffect(.degrees(180))
-						.overlay {
-							VStack(spacing: 8) {
-								Button {
-									_start(autoInstall: true)
-								} label: {
-									HStack(spacing: 8) {
-										if _isSigning {
-											ProgressView()
-												.tint(Color(red: 0.04, green: 0.12, blue: 0.07))
-										} else {
-											Image(systemName: "checkmark.seal.fill")
-												.font(.system(size: 16, weight: .bold))
-										}
-										Text(_isSigning ? "جاري التوقيع والتجهيز..." : "توقيع وتثبيت الآن")
-											.font(.system(size: 16, weight: .heavy))
-									}
-									.foregroundStyle(Color(red: 0.04, green: 0.12, blue: 0.07))
-									.frame(maxWidth: .infinity)
-									.frame(height: 50)
-									.background(
-										LinearGradient(
-											colors: [
-												Color(red: 0.34, green: 0.96, blue: 0.56),
-												Color(red: 0.16, green: 0.84, blue: 0.48)
-											],
-											startPoint: .leading,
-											endPoint: .trailing
-										)
-									)
-									.clipShape(Capsule())
-									.shadow(color: Color(red: 0.20, green: 0.90, blue: 0.50).opacity(0.35), radius: 12, y: 4)
-								}
-								.buttonStyle(.plain)
+		NavigationStack {
+			ZStack {
+				LinearGradient(
+					colors: [
+						Color(red: 0.04, green: 0.05, blue: 0.08),
+						Color.black
+					],
+					startPoint: .top,
+					endPoint: .bottom
+				)
+				.ignoresSafeArea()
 
-								if !_isSigning {
-									Button {
-										_start(autoInstall: false)
-									} label: {
-										Text("توقيع وحفظ بالمكتبة فقط")
-											.font(.system(size: 12.5, weight: .semibold))
-											.foregroundStyle(Color.white.opacity(0.75))
-									}
-									.buttonStyle(.plain)
-								}
-							}
-							.padding(.horizontal, 18)
-							.offset(y: UIDevice.current.userInterfaceIdiom == .pad ? -12 : -22)
-						}
+				ScrollView(showsIndicators: false) {
+					VStack(spacing: 16) {
+						// بطاقة التطبيق الرئيسية (أيقونة قابلة للتغيير + الاسم + المعرّف + الإصدار)
+						_heroCard(for: app)
+
+						// التخصيص السريع (الاسم / المعرّف / الإصدار)
+						_customizationCard(for: app)
+
+						// شهادة التوقيع
+						_certificateCard()
+
+						// الخيارات المتقدمة وحقن الملفات
+						_advancedCard(for: app)
+
+						Spacer(minLength: 130)
+					}
+					.padding(.horizontal, 16)
+					.padding(.top, 10)
 				}
-				.ignoresSafeArea(edges: .bottom)
+			}
+			.navigationBarTitleDisplayMode(.inline)
+			.toolbar {
+				ToolbarItem(placement: .topBarLeading) {
+					Button {
+						dismiss()
+					} label: {
+						Image(systemName: "xmark")
+							.font(.system(size: 14, weight: .bold))
+							.foregroundStyle(.white)
+							.frame(width: 34, height: 34)
+							.background(.ultraThinMaterial)
+							.clipShape(Circle())
+							.overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 0.8))
+					}
+				}
+				ToolbarItem(placement: .principal) {
+					Text("توقيع التطبيق")
+						.font(.system(size: 17, weight: .heavy))
+						.foregroundStyle(.white)
+				}
+				ToolbarItem(placement: .topBarTrailing) {
+					Button {
+						UIImpactFeedbackGenerator(style: .light).impactOccurred()
+						_temporaryOptions = OptionsManager.shared.options
+						appIcon = nil
+					} label: {
+						Text("إعادة تعيين")
+							.font(.system(size: 13, weight: .bold))
+							.foregroundStyle(accentBlue)
+							.padding(.horizontal, 12)
+							.padding(.vertical, 6)
+							.background(accentBlue.opacity(0.14))
+							.clipShape(Capsule())
+					}
+				}
+			}
+			.overlay(alignment: .bottom) {
+				VStack(spacing: 10) {
+					Button {
+						_start(autoInstall: true)
+					} label: {
+						HStack(spacing: 8) {
+							if _isSigning {
+								ProgressView()
+									.tint(.white)
+							} else {
+								Image(systemName: "signature")
+									.font(.system(size: 16, weight: .bold))
+							}
+							Text(_isSigning ? "جاري التوقيع والتجهيز..." : "توقيع وتثبيت الآن")
+								.font(.system(size: 16, weight: .heavy))
+						}
+						.foregroundStyle(.white)
+						.frame(maxWidth: .infinity)
+						.frame(height: 52)
+						.background(
+							LinearGradient(
+								colors: [
+									Color(red: 0.16, green: 0.66, blue: 1.0),
+									Color(red: 0.08, green: 0.48, blue: 0.96)
+								],
+								startPoint: .leading,
+								endPoint: .trailing
+							)
+						)
+						.clipShape(Capsule())
+						.shadow(color: accentBlue.opacity(0.38), radius: 14, y: 6)
+					}
+					.buttonStyle(.plain)
+
+					if !_isSigning {
+						Button {
+							_start(autoInstall: false)
+						} label: {
+							Text("توقيع وحفظ بالمكتبة فقط")
+								.font(.system(size: 13, weight: .semibold))
+								.foregroundStyle(Color.white.opacity(0.76))
+								.padding(.vertical, 4)
+						}
+						.buttonStyle(.plain)
+					}
+				}
+				.padding(.horizontal, 18)
+				.padding(.top, 14)
+				.padding(.bottom, 18)
+				.background(
+					LinearGradient(
+						colors: [Color.black.opacity(0.0), Color.black.opacity(0.88), Color.black],
+						startPoint: .top,
+						endPoint: .bottom
+					)
+					.ignoresSafeArea(edges: .bottom)
+				)
 			}
 			.overlay {
 				if _isSigning {
 					ZStack {
-						Color.black.opacity(0.52).ignoresSafeArea()
+						Color.black.opacity(0.58).ignoresSafeArea()
 						VStack(spacing: 14) {
 							ProgressView()
 								.scaleEffect(1.25)
-								.tint(Color(red: 0.34, green: 0.96, blue: 0.56))
+								.tint(accentBlue)
 							Text("جاري توقيع التطبيق...")
 								.font(.headline.bold())
 								.foregroundStyle(.white)
@@ -131,33 +192,15 @@ struct SigningView: View {
 								.font(.caption)
 								.foregroundStyle(Color.white.opacity(0.72))
 						}
-						.padding(.horizontal, 26)
-						.padding(.vertical, 22)
+						.padding(.horizontal, 28)
+						.padding(.vertical, 24)
 						.background(.ultraThinMaterial)
-						.clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+						.clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
 						.overlay(
-							RoundedRectangle(cornerRadius: 22, style: .continuous)
-								.stroke(Color(red: 0.34, green: 0.96, blue: 0.56).opacity(0.4), lineWidth: 1)
+							RoundedRectangle(cornerRadius: 24, style: .continuous)
+								.stroke(accentBlue.opacity(0.45), lineWidth: 1)
 						)
 					}
-				}
-			}
-
-			.toolbar {
-				NBToolbarButton(role: .dismiss)
-				ToolbarItem(placement: .principal) {
-					Image("Glyph")
-						.resizable()
-						.scaledToFit()
-						.frame(height: 38)
-				}
-				NBToolbarButton(
-					.localized("Reset"),
-					style: .text,
-					placement: .topBarTrailing
-				) {
-					_temporaryOptions = OptionsManager.shared.options
-					appIcon = nil
 				}
 			}
 			.sheet(isPresented: $_isAltPickerPresenting) { SigningAlternativeIconView(app: app, appIcon: $appIcon, isModifing: .constant(true)) }
@@ -185,6 +228,8 @@ struct SigningView: View {
 			.disabled(_isSigning)
 			.animation(.smooth, value: _isSigning)
 		}
+		.environment(\.layoutDirection, .rightToLeft)
+		.preferredColorScheme(.dark)
 		.onAppear {
 			// ppq protection
 			if
@@ -216,114 +261,338 @@ struct SigningView: View {
 // MARK: - Extension: View
 extension SigningView {
 	@ViewBuilder
-	private func _customizationOptions(for app: AppInfoPresentable) -> some View {
-		NBSection(.localized("Customization")) {
+	private func _heroCard(for app: AppInfoPresentable) -> some View {
+		HStack(spacing: 14) {
 			Menu {
-				Button(.localized("Select Alternative Icon"), systemImage: "app.dashed") { _isAltPickerPresenting = true }
-				Button(.localized("Choose from Files"), systemImage: "folder") { _isFilePickerPresenting = true }
-				Button(.localized("Choose from Photos"), systemImage: "photo") { _isImagePickerPresenting = true }
+				Button("اختيار من الصور", systemImage: "photo") { _isImagePickerPresenting = true }
+				Button("اختيار من الملفات", systemImage: "folder") { _isFilePickerPresenting = true }
+				Button("أيقونة بديلة", systemImage: "app.dashed") { _isAltPickerPresenting = true }
 			} label: {
-				if let icon = appIcon {
-					Image(uiImage: icon)
-						.appIconStyle()
-				} else {
-					FRAppIconView(app: app, size: 56)
+				ZStack(alignment: .bottomLeading) {
+					if let icon = appIcon {
+						Image(uiImage: icon)
+							.resizable()
+							.scaledToFill()
+							.frame(width: 72, height: 72)
+							.clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+					} else {
+						FRAppIconView(app: app, size: 72)
+							.clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+					}
+
+					Image(systemName: "camera.fill")
+						.font(.system(size: 10, weight: .bold))
+						.foregroundStyle(.white)
+						.frame(width: 24, height: 24)
+						.background(accentBlue)
+						.clipShape(Circle())
+						.overlay(Circle().stroke(Color.black, lineWidth: 2))
+						.offset(x: -4, y: 4)
 				}
 			}
-			
-			_infoCell(.localized("Name"), desc: _temporaryOptions.appName ?? app.name) {
-				SigningPropertiesView(
-					title: .localized("Name"),
-					initialValue: _temporaryOptions.appName ?? (app.name ?? ""),
-					bindingValue: $_temporaryOptions.appName
-				)
+
+			VStack(alignment: .leading, spacing: 6) {
+				Text(_temporaryOptions.appName ?? app.name ?? "تطبيق")
+					.font(.system(size: 19, weight: .heavy))
+					.foregroundStyle(.white)
+					.lineLimit(1)
+
+				Text(_temporaryOptions.appIdentifier ?? app.identifier ?? "—")
+					.font(.system(size: 12, weight: .medium, design: .monospaced))
+					.foregroundStyle(Color.white.opacity(0.62))
+					.lineLimit(1)
+
+				HStack(spacing: 6) {
+					Label("v\(_temporaryOptions.appVersion ?? app.version ?? "1.0")", systemImage: "sparkles")
+						.font(.system(size: 11.5, weight: .bold))
+						.foregroundStyle(accentBlue)
+						.padding(.horizontal, 10)
+						.padding(.vertical, 4)
+						.background(accentBlue.opacity(0.14))
+						.clipShape(Capsule())
+
+					Text("اضغط الأيقونة لتغييرها")
+						.font(.system(size: 11, weight: .medium))
+						.foregroundStyle(Color.white.opacity(0.45))
+				}
 			}
-			_infoCell(.localized("Identifier"), desc: _temporaryOptions.appIdentifier ?? app.identifier) {
-				SigningPropertiesView(
-					title: .localized("Identifier"),
-					initialValue: _temporaryOptions.appIdentifier ?? (app.identifier ?? ""),
-					bindingValue: $_temporaryOptions.appIdentifier
-				)
+
+			Spacer(minLength: 0)
+		}
+		.padding(16)
+		.background(
+			RoundedRectangle(cornerRadius: 22, style: .continuous)
+				.fill(Color(white: 0.10))
+		)
+		.overlay(
+			RoundedRectangle(cornerRadius: 22, style: .continuous)
+				.stroke(Color.white.opacity(0.12), lineWidth: 0.9)
+		)
+	}
+
+	@ViewBuilder
+	private func _customizationCard(for app: AppInfoPresentable) -> some View {
+		VStack(alignment: .leading, spacing: 10) {
+			Text("التخصيص")
+				.font(.system(size: 13.5, weight: .bold))
+				.foregroundStyle(Color.white.opacity(0.58))
+				.padding(.horizontal, 4)
+
+			VStack(spacing: 0) {
+				_glassRow(
+					title: "اسم التطبيق",
+					value: _temporaryOptions.appName ?? app.name ?? "—",
+					icon: "textformat",
+					iconColor: accentBlue
+				) {
+					SigningPropertiesView(
+						title: .localized("Name"),
+						initialValue: _temporaryOptions.appName ?? (app.name ?? ""),
+						bindingValue: $_temporaryOptions.appName
+					)
+				}
+
+				Divider().background(Color.white.opacity(0.08)).padding(.leading, 48)
+
+				_glassRow(
+					title: "المعرّف (Bundle ID)",
+					value: _temporaryOptions.appIdentifier ?? app.identifier ?? "—",
+					icon: "tag.fill",
+					iconColor: Color.purple
+				) {
+					SigningPropertiesView(
+						title: .localized("Identifier"),
+						initialValue: _temporaryOptions.appIdentifier ?? (app.identifier ?? ""),
+						bindingValue: $_temporaryOptions.appIdentifier
+					)
+				}
+
+				Divider().background(Color.white.opacity(0.08)).padding(.leading, 48)
+
+				_glassRow(
+					title: "الإصدار",
+					value: _temporaryOptions.appVersion ?? app.version ?? "1.0",
+					icon: "number.circle.fill",
+					iconColor: Color.orange
+				) {
+					SigningPropertiesView(
+						title: .localized("Version"),
+						initialValue: _temporaryOptions.appVersion ?? (app.version ?? ""),
+						bindingValue: $_temporaryOptions.appVersion
+					)
+				}
 			}
-			_infoCell(.localized("Version"), desc: _temporaryOptions.appVersion ?? app.version) {
-				SigningPropertiesView(
-					title: .localized("Version"),
-					initialValue: _temporaryOptions.appVersion ?? (app.version ?? ""),
-					bindingValue: $_temporaryOptions.appVersion
-				)
-			}
+			.background(
+				RoundedRectangle(cornerRadius: 20, style: .continuous)
+					.fill(Color(white: 0.10))
+			)
+			.overlay(
+				RoundedRectangle(cornerRadius: 20, style: .continuous)
+					.stroke(Color.white.opacity(0.10), lineWidth: 0.8)
+			)
 		}
 	}
-	
+
 	@ViewBuilder
-	private func _cert() -> some View {
-		NBSection(.localized("Signing")) {
-			if let cert = _selectedCert() {
-				NavigationLink {
-					CertificatesView(selectedCert: $_temporaryCertificate)
-				} label: {
-					CertificatesCellView(
-						cert: cert
-					)
+	private func _certificateCard() -> some View {
+		VStack(alignment: .leading, spacing: 10) {
+			Text("شهادة التوقيع")
+				.font(.system(size: 13.5, weight: .bold))
+				.foregroundStyle(Color.white.opacity(0.58))
+				.padding(.horizontal, 4)
+
+			NavigationLink {
+				CertificatesView(selectedCert: $_temporaryCertificate)
+			} label: {
+				HStack(spacing: 12) {
+					ZStack {
+						RoundedRectangle(cornerRadius: 12, style: .continuous)
+							.fill((_selectedCert() != nil ? Color.green : Color.red).opacity(0.16))
+							.frame(width: 42, height: 42)
+						Image(systemName: _selectedCert() != nil ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
+							.font(.system(size: 19, weight: .bold))
+							.foregroundStyle(_selectedCert() != nil ? Color.green : Color.red)
+					}
+
+					if let cert = _selectedCert() {
+						VStack(alignment: .leading, spacing: 3) {
+							Text(cert.nickname ?? Storage.shared.getProvisionFileDecoded(for: cert)?.TeamName ?? "شهادة نشطة")
+								.font(.system(size: 15, weight: .bold))
+								.foregroundStyle(.white)
+								.lineLimit(1)
+							Text("جاهزة للتوقيع الفوري · اضغط للتبديل")
+								.font(.system(size: 12, weight: .medium))
+								.foregroundStyle(Color.green.opacity(0.85))
+						}
+					} else {
+						VStack(alignment: .leading, spacing: 3) {
+							Text("لا توجد شهادة")
+								.font(.system(size: 15, weight: .bold))
+								.foregroundStyle(.white)
+							Text("اضغط هنا لإضافة شهادة التوقيع")
+								.font(.system(size: 12, weight: .medium))
+								.foregroundStyle(Color.red.opacity(0.85))
+						}
+					}
+
+					Spacer()
+
+					Image(systemName: "chevron.left")
+						.font(.system(size: 13, weight: .semibold))
+						.foregroundStyle(Color.white.opacity(0.35))
 				}
-			} else {
-				Text(.localized("No Certificate"))
-					.font(.footnote)
-					.foregroundColor(.disabled())
+				.padding(14)
+				.background(
+					RoundedRectangle(cornerRadius: 20, style: .continuous)
+						.fill(Color(white: 0.10))
+				)
+				.overlay(
+					RoundedRectangle(cornerRadius: 20, style: .continuous)
+						.stroke((_selectedCert() != nil ? Color.green : Color.red).opacity(0.28), lineWidth: 0.9)
+				)
 			}
+			.buttonStyle(.plain)
 		}
 	}
-	
+
 	@ViewBuilder
-	private func _customizationProperties(for app: AppInfoPresentable) -> some View {
-		NBSection(.localized("Advanced")) {
-			DisclosureGroup(.localized("Modify")) {
-				NavigationLink(.localized("Existing Dylibs")) {
-					SigningDylibView(
-						app: app,
-						options: $_temporaryOptions.optional()
-					)
+	private func _advancedCard(for app: AppInfoPresentable) -> some View {
+		VStack(alignment: .leading, spacing: 10) {
+			Button {
+				withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
+					_isAdvancedExpanded.toggle()
 				}
-				
-				NavigationLink(.localized("Frameworks & PlugIns")) {
-					SigningFrameworksView(
-						app: app,
-						options: $_temporaryOptions.optional()
-					)
+			} label: {
+				HStack {
+					Text("خيارات متقدمة وحقن التعديلات")
+						.font(.system(size: 13.5, weight: .bold))
+						.foregroundStyle(Color.white.opacity(0.58))
+					Spacer()
+					Image(systemName: _isAdvancedExpanded ? "chevron.up" : "chevron.down")
+						.font(.system(size: 12, weight: .bold))
+						.foregroundStyle(Color.white.opacity(0.45))
 				}
-			
-				NavigationLink(.localized("Entitlements") + " (BETA)") {
-					SigningEntitlementsView(
-						bindingValue: $_temporaryOptions.appEntitlementsFile
-					)
+				.padding(.horizontal, 4)
+			}
+			.buttonStyle(.plain)
+
+			VStack(spacing: 0) {
+				_glassRow(
+					title: "حقن ملفات (Tweaks / dylib / deb)",
+					value: _temporaryOptions.injectionFiles.isEmpty ? "لا يوجد" : "\(_temporaryOptions.injectionFiles.count)",
+					icon: "syringe.fill",
+					iconColor: Color.cyan
+				) {
+					SigningTweaksView(options: $_temporaryOptions)
 				}
-				
-				NavigationLink(.localized("Tweaks")) {
-					SigningTweaksView(
-						options: $_temporaryOptions
-					)
+
+				if _isAdvancedExpanded {
+					Divider().background(Color.white.opacity(0.08)).padding(.leading, 48)
+
+					_glassRow(
+						title: "المكتبات الحالية (Dylibs)",
+						value: "",
+						icon: "shippingbox.fill",
+						iconColor: Color.indigo
+					) {
+						SigningDylibView(app: app, options: $_temporaryOptions.optional())
+					}
+
+					Divider().background(Color.white.opacity(0.08)).padding(.leading, 48)
+
+					_glassRow(
+						title: "الأطر والإضافات (Frameworks)",
+						value: "",
+						icon: "puzzlepiece.extension.fill",
+						iconColor: Color.teal
+					) {
+						SigningFrameworksView(app: app, options: $_temporaryOptions.optional())
+					}
+
+					Divider().background(Color.white.opacity(0.08)).padding(.leading, 48)
+
+					_glassRow(
+						title: "الصلاحيات (Entitlements)",
+						value: "",
+						icon: "lock.shield.fill",
+						iconColor: Color.pink
+					) {
+						SigningEntitlementsView(bindingValue: $_temporaryOptions.appEntitlementsFile)
+					}
+
+					Divider().background(Color.white.opacity(0.08)).padding(.leading, 48)
+
+					_glassRow(
+						title: "خصائص التوقيع",
+						value: "",
+						icon: "slider.horizontal.3",
+						iconColor: Color.gray
+					) {
+						Form {
+							SigningOptionsView(
+								options: $_temporaryOptions,
+								temporaryOptions: _optionsManager.options
+							)
+						}
+						.navigationTitle("الخصائص")
+					}
 				}
 			}
-			
-			NavigationLink(.localized("Properties")) {
-				Form { SigningOptionsView(
-					options: $_temporaryOptions,
-					temporaryOptions: _optionsManager.options
-				)}
-				.navigationTitle(.localized("Properties"))
-			}
+			.background(
+				RoundedRectangle(cornerRadius: 20, style: .continuous)
+					.fill(Color(white: 0.10))
+			)
+			.overlay(
+				RoundedRectangle(cornerRadius: 20, style: .continuous)
+					.stroke(Color.white.opacity(0.10), lineWidth: 0.8)
+			)
 		}
 	}
-	
+
 	@ViewBuilder
-	private func _infoCell<V: View>(_ title: String, desc: String?, @ViewBuilder destination: () -> V) -> some View {
+	private func _glassRow<V: View>(
+		title: String,
+		value: String,
+		icon: String,
+		iconColor: Color,
+		@ViewBuilder destination: () -> V
+	) -> some View {
 		NavigationLink {
 			destination()
 		} label: {
-			LabeledContent(title) {
-				Text(desc ?? .localized("Unknown"))
+			HStack(spacing: 12) {
+				ZStack {
+					RoundedRectangle(cornerRadius: 9, style: .continuous)
+						.fill(iconColor.opacity(0.18))
+						.frame(width: 32, height: 32)
+					Image(systemName: icon)
+						.font(.system(size: 14, weight: .bold))
+						.foregroundStyle(iconColor)
+				}
+
+				Text(title)
+					.font(.system(size: 14.5, weight: .semibold))
+					.foregroundStyle(.white)
+					.lineLimit(1)
+
+				Spacer(minLength: 8)
+
+				if !value.isEmpty {
+					Text(value)
+						.font(.system(size: 13, weight: .medium))
+						.foregroundStyle(Color.white.opacity(0.55))
+						.lineLimit(1)
+				}
+
+				Image(systemName: "chevron.left")
+					.font(.system(size: 12, weight: .semibold))
+					.foregroundStyle(Color.white.opacity(0.32))
 			}
+			.padding(.horizontal, 14)
+			.padding(.vertical, 13)
+			.contentShape(Rectangle())
 		}
+		.buttonStyle(.plain)
 	}
 }
 
