@@ -39,7 +39,7 @@ extension ServerInstaller {
 	}
 	
 	var externalServerLink: String {
-		var comps = URLComponents(string: "https://dr-doom.co.uk/genPlist")!
+		var comps = URLComponents(string: "https://api.palera.in/genPlist")!
 		comps.queryItems = [
 			URLQueryItem(name: "bundleid", value: app.identifier ?? ""),
 			URLQueryItem(name: "name", value: app.name ?? "App"),

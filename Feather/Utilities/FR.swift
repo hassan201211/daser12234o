@@ -136,6 +136,23 @@ enum FR {
 	static let fallbackSSLPackURL = "https://backloop.dev/pack.json"
 	private static let sslUpdatedAtKey = "Feather.sslCertUpdatedAt"
 	private static let sslSourceURLKey = "Feather.sslCertSourceURL"
+	private static let sslNotAfterKey = "Feather.sslCertNotAfter"
+
+	private static func _parsePackDate(_ raw: String?) -> Date? {
+		guard let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+		let f1 = ISO8601DateFormatter()
+		f1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+		if let d = f1.date(from: raw) { return d }
+		let f2 = ISO8601DateFormatter()
+		f2.formatOptions = [.withInternetDateTime]
+		return f2.date(from: raw)
+	}
+
+	static func isStoredSSLCertExpired() -> Bool {
+		let notAfter = UserDefaults.standard.double(forKey: sslNotAfterKey)
+		guard notAfter > 0 else { return false }
+		return Date().timeIntervalSince1970 >= (notAfter - 3600)
+	}
 
 	static func downloadSSLCertificates(
 		from urlString: String,
@@ -144,17 +161,29 @@ enum FR {
 		NBFetchService().fetch(from: urlString) { (result: Result<ServerView.ServerPackModel, Error>) in
 			switch result {
 			case .success(let pack):
+				if let expDate = _parsePackDate(pack.info.notAfter), expDate <= Date() {
+					completion(false)
+					return
+				}
 				do {
 					var commonName = pack.info.domains.commonName
 						.trimmingCharacters(in: .whitespacesAndNewlines)
 					if commonName.hasPrefix("*.") {
 						commonName = "app.\(commonName.dropFirst(2))"
 					}
+					let trimmedCert = pack.cert.trimmingCharacters(in: .whitespacesAndNewlines)
+					let trimmedCA = pack.ca.trimmingCharacters(in: .whitespacesAndNewlines)
+					let fullChain = trimmedCA.isEmpty ? (trimmedCert + "\n") : "\(trimmedCert)\n\(trimmedCA)\n"
 					try FileManager.forceWrite(content: pack.key, to: "server.pem")
-					try FileManager.forceWrite(content: pack.cert, to: "server.crt")
+					try FileManager.forceWrite(content: fullChain, to: "server.crt")
 					try FileManager.forceWrite(content: commonName, to: "commonName.txt")
 					UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: sslUpdatedAtKey)
 					UserDefaults.standard.set(urlString, forKey: sslSourceURLKey)
+					if let expDate = _parsePackDate(pack.info.notAfter) {
+						UserDefaults.standard.set(expDate.timeIntervalSince1970, forKey: sslNotAfterKey)
+					} else {
+						UserDefaults.standard.removeObject(forKey: sslNotAfterKey)
+					}
 					completion(true)
 				} catch {
 					completion(false)
@@ -181,12 +210,11 @@ enum FR {
 
 	@discardableResult
 	static func ensureSSLCertificatesIfNeeded() async -> Bool {
-		let hasFiles = ServerInstaller.hasValidTLSFiles()
+		let hasFiles = ServerInstaller.hasValidTLSFiles() && !isStoredSSLCertExpired()
 		let lastUpdated = UserDefaults.standard.double(forKey: sslUpdatedAtKey)
 		let lastSource = UserDefaults.standard.string(forKey: sslSourceURLKey) ?? ""
 		let age = Date().timeIntervalSince1970 - lastUpdated
 
-		// إذا كانت الملفات موجودة وحديثة (من الدومين الأساسي أو خلال آخر 6 ساعات من الاحتياطي) لا نعيد التحميل
 		let isFreshPrimary = hasFiles && lastSource == primarySSLPackURL && age < (15 * 24 * 3600)
 		let isFreshFallback = hasFiles && lastSource != primarySSLPackURL && age < (6 * 3600)
 		if isFreshPrimary || isFreshFallback {
@@ -195,8 +223,25 @@ enum FR {
 
 		return await withCheckedContinuation { continuation in
 			downloadSSLCertificatesWithFallback { success in
-				continuation.resume(returning: success || ServerInstaller.hasValidTLSFiles())
+				let validNow = success && ServerInstaller.hasValidTLSFiles() && !isStoredSSLCertExpired()
+				continuation.resume(returning: validNow)
 			}
+		}
+	}
+
+	/// يضبط طريقة السيرفر تلقائياً: إذا شهادة SSL المحلية (dr-doom أو backloop) صالحة يستخدم Fully Local (0)، وإذا كانت منتهية أو غير متوفرة يتحول تلقائياً إلى Semi-Local عبر api.palera.in/genPlist بدون متصفح
+	@discardableResult
+	static func prepareInstallServerMethod() async -> Int {
+		UserDefaults.standard.set(0, forKey: "Feather.installationMethod")
+		let hasValidTLS = await ensureSSLCertificatesIfNeeded()
+		if hasValidTLS {
+			UserDefaults.standard.set(0, forKey: "Feather.serverMethod")
+			UserDefaults.standard.set(false, forKey: "Feather.ipFix")
+			return 0
+		} else {
+			UserDefaults.standard.set(1, forKey: "Feather.serverMethod")
+			UserDefaults.standard.set(true, forKey: "Feather.ipFix")
+			return 1
 		}
 	}
 	

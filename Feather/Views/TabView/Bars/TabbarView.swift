@@ -447,11 +447,16 @@ struct TabbarView: View {
 		UITabBar.appearance().isHidden = true
 	}
 
-	// ضبط السيرفر المحلي الصامت (0) لمنع فتح أي متصفح ويب
+	// ضبط السيرفر الصامت: Fully Local (0) إذا شهادة SSL صالحة، وإلا Semi-Local (1) تلقائياً بدون متصفح
 	static func applyOptimalInstallDefaults() {
 		UserDefaults.standard.set(0, forKey: "Feather.installationMethod")
-		UserDefaults.standard.set(0, forKey: "Feather.serverMethod")
-		UserDefaults.standard.set(false, forKey: "Feather.ipFix")
+		if ServerInstaller.hasValidTLSFiles() && !FR.isStoredSSLCertExpired() {
+			UserDefaults.standard.set(0, forKey: "Feather.serverMethod")
+			UserDefaults.standard.set(false, forKey: "Feather.ipFix")
+		} else {
+			UserDefaults.standard.set(1, forKey: "Feather.serverMethod")
+			UserDefaults.standard.set(true, forKey: "Feather.ipFix")
+		}
 	}
 
 	var body: some View {
@@ -540,7 +545,7 @@ struct TabbarView: View {
 		.task {
 			Self.applyOptimalInstallDefaults()
 			Task {
-				_ = await FR.ensureSSLCertificatesIfNeeded()
+				_ = await FR.prepareInstallServerMethod()
 			}
 			RoomNotificationDelegateBridge.shared.installIfNeeded()
 			RoomNotificationDelegateBridge.shared.onUpdateNotificationTapped = {
@@ -4261,8 +4266,7 @@ class RoomStoreViewModel: ObservableObject {
 						}
 
 						do {
-							TabbarView.applyOptimalInstallDefaults()
-							_ = await FR.ensureSSLCertificatesIfNeeded()
+							_ = await FR.prepareInstallServerMethod()
 							let statusVM = InstallerStatusViewModel(isIdevice: false)
 							let server = try ServerInstaller(app: signedApp, viewModel: statusVM)
 							try? server.reloadWithTLSIfNeeded()
@@ -5060,11 +5064,11 @@ class RoomStoreViewModel: ObservableObject {
 
 	private func triggerDirectNativeInstall(for signedApp: Signed, storeApp: RoomStoreApp) async {
 		do {
-			TabbarView.applyOptimalInstallDefaults()
-			_ = await FR.ensureSSLCertificatesIfNeeded()
+			_ = await FR.prepareInstallServerMethod()
 
 			let statusVM = InstallerStatusViewModel(isIdevice: false)
 			let server = try ServerInstaller(app: signedApp, viewModel: statusVM)
+			try? server.reloadWithTLSIfNeeded()
 			self.activeStatusVM = statusVM
 			self.activeServerInstaller = server
 

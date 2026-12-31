@@ -59,7 +59,7 @@ struct InstallPreviewView: View {
 		.onReceive(viewModel.$status) { newStatus in
 			if _installationMethod == 0 {
 				if case .ready = newStatus {
-					if _serverMethod == 0, let url = URL(string: installer.preferredITunesLink) {
+					if let url = URL(string: installer.preferredITunesLink) {
 						UIApplication.shared.open(url)
 					} else if _serverMethod == 1 {
 						_isWebviewPresenting = true
@@ -146,14 +146,6 @@ struct InstallPreviewView: View {
 	}
 	
 	private func _install() {
-		guard isSharing || app.identifier != Bundle.main.bundleIdentifier! || _installationMethod == 1 else {
-			UIAlertController.showAlertWithOk(
-				title: .localized("Install"),
-				message: .localized("You cannot update ‘%@‘ with itself, please use an alternative tool to update it.", arguments: Bundle.main.name)
-			)
-			return
-		}
-				
 		Task.detached {
 			do {
 				let handler = await ArchiveHandler(app: app, viewModel: viewModel)
@@ -163,13 +155,9 @@ struct InstallPreviewView: View {
 				
 				if await !isSharing {
 					if await _installationMethod == 0 {
-						if await _serverMethod == 0 {
-							_ = await FR.ensureSSLCertificatesIfNeeded()
-							await MainActor.run {
-								try? installer.reloadWithTLSIfNeeded()
-							}
-						}
+						_ = await FR.prepareInstallServerMethod()
 						await MainActor.run {
+							try? installer.reloadWithTLSIfNeeded()
 							installer.packageUrl = packageUrl
 							viewModel.status = .ready
 						}

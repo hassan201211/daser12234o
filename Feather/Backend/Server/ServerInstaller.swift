@@ -20,6 +20,7 @@ class ServerInstaller: Identifiable, ObservableObject {
 	let port = Int.random(in: 4000...8000)
 	private var _needsShutdown = false
 	private var _hasTLSConfigured = false
+	private var _configuredMethod = -1
 	
 	var packageUrl: URL?
 	var app: AppInfoPresentable
@@ -40,7 +41,9 @@ class ServerInstaller: Identifiable, ObservableObject {
 	}
 
 	func reloadWithTLSIfNeeded() throws {
-		guard getServerMethod() == 0, !_hasTLSConfigured, Self.hasValidTLSFiles() else { return }
+		let currentMethod = getServerMethod()
+		let needsReload = (_configuredMethod != currentMethod) || (currentMethod == 0 && !_hasTLSConfigured && Self.hasValidTLSFiles())
+		guard needsReload else { return }
 		_shutdownServer()
 		try _setup()
 		try _configureRoutes()
@@ -49,7 +52,8 @@ class ServerInstaller: Identifiable, ObservableObject {
 	}
 	
 	private func _setup() throws {
-		self._hasTLSConfigured = (getServerMethod() == 1) || ((try? tls()) != nil)
+		self._configuredMethod = getServerMethod()
+		self._hasTLSConfigured = (self._configuredMethod == 1) || ((try? tls()) != nil)
 		self._server = try? setupApp(port: port)
 	}
 		
