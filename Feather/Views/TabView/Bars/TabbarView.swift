@@ -616,62 +616,248 @@ struct TabbarView: View {
 	}
 }
 
-// MARK: - شريط التبويبات السفلي العائم الزجاجي (4 تبويبات في كبسولة + زر البحث الدائري المستقل)
+// MARK: - شريط التبويبات السفلي العائم الزجاجي التفاعلي (Liquid Glass حقيقي متحرك بالسحب مع عدسة مكبرة وانعكاس لوني)
 struct RoomFloatingGlassTabBar: View {
 	@Binding var selectedTab: TabEnum
 	var updatesCount: Int = 0
-	@Namespace private var tabHighlightNS
+
+	@State private var isDraggingPill = false
+	@State private var dragCenterX: CGFloat? = nil
+	@State private var dragVelocityX: CGFloat = 0
+	@State private var lastDragX: CGFloat? = nil
+	@State private var lastHoveredIndex: Int = -1
+	@State private var isPressingSearch = false
 
 	private var mainTabs: [TabEnum] {
 		TabEnum.defaultTabs.filter { $0 != .search }
+	}
+
+	// الترتيب الفيزيائي من اليسار لليمين: الألعاب - المصادر - التطبيقات - اليوم (لضمان دقة السحب 100% بكل إصدارات iOS)
+	private var visualTabs: [TabEnum] {
+		Array(mainTabs.reversed())
 	}
 
 	private let activeAccent = Color(red: 0.16, green: 0.68, blue: 1.0)
 
 	var body: some View {
 		HStack(spacing: 12) {
-			// الكبسولة الزجاجية الشفافة (Liquid Glass) للتبويبات الأربعة (اليوم - التطبيقات - المصادر - الألعاب)
-			HStack(spacing: 2) {
-				ForEach(mainTabs, id: \.self) { tab in
-					let isSelected = (selectedTab == tab)
-					Button {
-						guard selectedTab != tab else { return }
-						UIImpactFeedbackGenerator(style: .light).impactOccurred()
-						withAnimation(.spring(response: 0.32, dampingFraction: 0.74)) {
-							selectedTab = tab
+			// زر البحث الدائري الزجاجي المستقل على اليسار مع تفاعل ضغط زجاجي
+			Button {
+				UIImpactFeedbackGenerator(style: .light).impactOccurred()
+				withAnimation(.spring(response: 0.32, dampingFraction: 0.72)) {
+					selectedTab = .search
+				}
+			} label: {
+				let isSearchActive = (selectedTab == .search)
+				ZStack {
+					Circle()
+						.fill(.ultraThinMaterial)
+					Circle()
+						.fill(
+							LinearGradient(
+								colors: [
+									isSearchActive ? activeAccent.opacity(0.28) : Color.white.opacity(0.10),
+									Color.black.opacity(0.18)
+								],
+								startPoint: .topLeading,
+								endPoint: .bottomTrailing
+							)
+						)
+					Image(systemName: "magnifyingglass")
+						.font(.system(size: 22, weight: .semibold))
+						.foregroundStyle(isSearchActive ? activeAccent : .white)
+						.scaleEffect(isPressingSearch ? 1.15 : 1.0)
+				}
+				.frame(width: 60, height: 60)
+				.overlay(
+					Circle()
+						.stroke(
+							LinearGradient(
+								colors: [
+									isSearchActive ? activeAccent.opacity(0.85) : Color.white.opacity(0.58),
+									Color.white.opacity(0.08),
+									Color.white.opacity(0.32)
+								],
+								startPoint: .topLeading,
+								endPoint: .bottomTrailing
+							),
+							lineWidth: 1.05
+						)
+				)
+				.scaleEffect(isPressingSearch ? 1.08 : 1.0)
+				.shadow(color: Color.black.opacity(0.42), radius: 16, y: 8)
+			}
+			.buttonStyle(.plain)
+			.simultaneousGesture(
+				DragGesture(minimumDistance: 0)
+					.onChanged { _ in
+						if !isPressingSearch {
+							withAnimation(.spring(response: 0.22, dampingFraction: 0.7)) {
+								isPressingSearch = true
+							}
 						}
-					} label: {
+					}
+					.onEnded { _ in
+						withAnimation(.spring(response: 0.28, dampingFraction: 0.68)) {
+							isPressingSearch = false
+						}
+					}
+			)
+
+			// الكبسولة الزجاجية التفاعلية للتبويبات الأربعة (تتحرك مع الإصبع مع عدسة Liquid Glass مكبّرة)
+			GeometryReader { geo in
+				let totalW = max(geo.size.width, 1)
+				let innerPad: CGFloat = 5
+				let usableW = max(totalW - innerPad * 2, 1)
+				let count = max(visualTabs.count, 1)
+				let tabW = usableW / CGFloat(count)
+				let activeIdx = visualTabs.firstIndex(of: selectedTab)
+				let showLens = (activeIdx != nil) || isDraggingPill
+
+				let restingCenterX: CGFloat = {
+					if let idx = activeIdx {
+						return innerPad + (CGFloat(idx) + 0.5) * tabW
+					}
+					return innerPad + usableW - tabW * 0.5
+				}()
+
+				let rawCenterX = isDraggingPill ? (dragCenterX ?? restingCenterX) : restingCenterX
+				let minCenter = innerPad + tabW * 0.44
+				let maxCenter = totalW - innerPad - tabW * 0.44
+				let clampedCenterX = min(max(rawCenterX, minCenter), maxCenter)
+
+				let elasticStretch: CGFloat = isDraggingPill ? min(abs(dragVelocityX) * 0.45, 16) : 0
+				let lensWidth: CGFloat = isDraggingPill ? (tabW + 18 + elasticStretch) : (tabW + 2)
+				let lensHeight: CGFloat = isDraggingPill ? 70 : 52
+
+				ZStack(alignment: .leading) {
+					// 1) جسم الكبسولة الزجاجية الشفافة الخلفية
+					Capsule(style: .continuous)
+						.fill(.ultraThinMaterial)
+						.overlay(
+							Capsule(style: .continuous)
+								.fill(
+									LinearGradient(
+										colors: [
+											Color.white.opacity(0.12),
+											Color.black.opacity(0.16)
+										],
+										startPoint: .top,
+										endPoint: .bottom
+									)
+								)
+						)
+						.overlay(
+							Capsule(style: .continuous)
+								.stroke(
+									LinearGradient(
+										colors: [
+											Color.white.opacity(0.55),
+											Color.white.opacity(0.06),
+											Color.white.opacity(0.30)
+										],
+										startPoint: .topLeading,
+										endPoint: .bottomTrailing
+									),
+									lineWidth: 1.05
+								)
+						)
+						.shadow(color: Color.black.opacity(0.42), radius: 18, y: 8)
+
+					// 2) عدسة Liquid Glass المتحركة (تنتفخ وتتمدد مع السحب وبحافة انكسار طيفية)
+					if showLens {
 						ZStack {
-							if isSelected {
+							// قلب العدسة الزجاجي
+							Capsule(style: .continuous)
+								.fill(.ultraThinMaterial)
+
+							Capsule(style: .continuous)
+								.fill(
+									LinearGradient(
+										colors: isDraggingPill
+											? [
+												Color.white.opacity(0.22),
+												activeAccent.opacity(0.12),
+												Color.black.opacity(0.16)
+											]
+											: [
+												Color.black.opacity(0.38),
+												Color.black.opacity(0.26)
+											],
+										startPoint: .top,
+										endPoint: .bottom
+									)
+								)
+
+							// لمعة الانعكاس العلوية داخل العدسة
+							if isDraggingPill {
 								Capsule(style: .continuous)
 									.fill(
 										LinearGradient(
-											colors: [
-												Color.black.opacity(0.42),
-												Color.black.opacity(0.28)
-											],
+											colors: [Color.white.opacity(0.32), Color.clear],
 											startPoint: .top,
-											endPoint: .bottom
+											endPoint: .center
 										)
 									)
-									.overlay(
-										Capsule(style: .continuous)
-											.stroke(
-												LinearGradient(
-													colors: [
-														Color.white.opacity(0.48),
-														Color.white.opacity(0.08),
-														Color.white.opacity(0.26)
-													],
-													startPoint: .topLeading,
-													endPoint: .bottomTrailing
-												),
-												lineWidth: 0.9
-											)
-									)
-									.shadow(color: Color.black.opacity(0.28), radius: 8, y: 2)
-									.matchedGeometryEffect(id: "room_active_tab_pill", in: tabHighlightNS)
+									.padding(2)
 							}
+
+							// حافة الانكسار اللوني (Chromatic Dispersion) عند السحب
+							if isDraggingPill {
+								Capsule(style: .continuous)
+									.stroke(
+										AngularGradient(
+											colors: [
+												Color.white.opacity(0.85),
+												Color.cyan.opacity(0.75),
+												Color(red: 0.25, green: 0.95, blue: 0.65).opacity(0.65),
+												Color.purple.opacity(0.55),
+												Color.white.opacity(0.85)
+											],
+											center: .center
+										),
+										lineWidth: 1.7
+									)
+									.blur(radius: 0.5)
+							}
+
+							// الإطار الزجاجي اللامع الرئيسي
+							Capsule(style: .continuous)
+								.stroke(
+									LinearGradient(
+										colors: [
+											Color.white.opacity(isDraggingPill ? 0.92 : 0.48),
+											Color.white.opacity(0.08),
+											Color.white.opacity(isDraggingPill ? 0.55 : 0.28)
+										],
+										startPoint: .topLeading,
+										endPoint: .bottomTrailing
+									),
+									lineWidth: isDraggingPill ? 1.25 : 0.9
+								)
+						}
+						.frame(width: lensWidth, height: lensHeight)
+						.shadow(
+							color: isDraggingPill ? activeAccent.opacity(0.25) : Color.black.opacity(0.28),
+							radius: isDraggingPill ? 14 : 8,
+							y: isDraggingPill ? 5 : 2
+						)
+						.position(x: clampedCenterX, y: geo.size.height / 2)
+						.allowsHitTesting(false)
+					}
+
+					// 3) أيقونات التبويبات الأربعة (تتكبّر بسلاسة وتتلون بالأزرق كلما مرّت العدسة فوقها)
+					HStack(spacing: 0) {
+						ForEach(Array(visualTabs.enumerated()), id: \.element) { idx, tab in
+							let tabCenterX = innerPad + (CGFloat(idx) + 0.5) * tabW
+							let dist = abs(clampedCenterX - tabCenterX)
+							let proximity: CGFloat = isDraggingPill
+								? max(0, 1.0 - dist / (tabW * 0.88))
+								: (selectedTab == tab ? 1.0 : 0.0)
+							let isLit = isDraggingPill ? (proximity > 0.35) : (selectedTab == tab)
+							let dynamicScale: CGFloat = isDraggingPill
+								? (1.0 + proximity * 0.24)
+								: (selectedTab == tab ? 1.04 : 1.0)
 
 							VStack(spacing: 3) {
 								ZStack(alignment: .topTrailing) {
@@ -688,97 +874,63 @@ struct RoomFloatingGlassTabBar: View {
 								}
 
 								Text(tab.title)
-									.font(.system(size: 10.5, weight: isSelected ? .bold : .medium))
+									.font(.system(size: 10.5, weight: isLit ? .bold : .medium))
 									.lineLimit(1)
 							}
-							.foregroundStyle(isSelected ? activeAccent : Color.white.opacity(0.94))
-							.scaleEffect(isSelected ? 1.03 : 1.0)
-							.padding(.vertical, 8)
-							.frame(maxWidth: .infinity)
+							.foregroundStyle(isLit ? activeAccent : Color.white.opacity(0.94))
+							.scaleEffect(dynamicScale)
+							.offset(y: isDraggingPill ? (-proximity * 2.0) : 0)
+							.frame(width: tabW, height: geo.size.height)
+							.contentShape(Rectangle())
 						}
-						.frame(height: 54)
-						.contentShape(Capsule())
 					}
-					.buttonStyle(.plain)
+					.padding(.horizontal, innerPad)
 				}
-			}
-			.padding(.horizontal, 5)
-			.padding(.vertical, 4)
-			.background(
-				ZStack {
-					Capsule(style: .continuous)
-						.fill(.ultraThinMaterial)
-					Capsule(style: .continuous)
-						.fill(
-							LinearGradient(
-								colors: [
-									Color.white.opacity(0.14),
-									Color.black.opacity(0.14)
-								],
-								startPoint: .top,
-								endPoint: .bottom
-							)
-						)
-				}
-			)
-			.overlay(
-				Capsule(style: .continuous)
-					.stroke(
-						LinearGradient(
-							colors: [
-								Color.white.opacity(0.55),
-								Color.white.opacity(0.06),
-								Color.white.opacity(0.32)
-							],
-							startPoint: .topLeading,
-							endPoint: .bottomTrailing
-						),
-						lineWidth: 1.05
-					)
-			)
-			.shadow(color: Color.black.opacity(0.38), radius: 18, y: 8)
+				.contentShape(Capsule())
+				.gesture(
+					DragGesture(minimumDistance: 0, coordinateSpace: .local)
+						.onChanged { value in
+							let x = value.location.x
+							if !isDraggingPill {
+								UIImpactFeedbackGenerator(style: .light).impactOccurred()
+								withAnimation(.spring(response: 0.22, dampingFraction: 0.72)) {
+									isDraggingPill = true
+								}
+							}
+							let delta = x - (lastDragX ?? x)
+							dragVelocityX = dragVelocityX * 0.5 + delta * 0.5
+							lastDragX = x
 
-			// زر البحث الدائري الزجاجي المستقل بجانب الشريط
-			Button {
-				UIImpactFeedbackGenerator(style: .light).impactOccurred()
-				withAnimation(.spring(response: 0.32, dampingFraction: 0.74)) {
-					selectedTab = .search
-				}
-			} label: {
-				let isSearchActive = (selectedTab == .search)
-				ZStack {
-					Circle()
-						.fill(.ultraThinMaterial)
-					Circle()
-						.fill(
-							isSearchActive
-								? activeAccent.opacity(0.24)
-								: Color.black.opacity(0.14)
-						)
-					Image(systemName: "magnifyingglass")
-						.font(.system(size: 22, weight: .semibold))
-						.foregroundStyle(isSearchActive ? activeAccent : .white)
-				}
-				.frame(width: 62, height: 62)
-				.overlay(
-					Circle()
-						.stroke(
-							LinearGradient(
-								colors: [
-									isSearchActive ? activeAccent.opacity(0.75) : Color.white.opacity(0.55),
-									Color.white.opacity(0.10)
-								],
-								startPoint: .top,
-								endPoint: .bottom
-							),
-							lineWidth: 0.9
-						)
+							withAnimation(.interactiveSpring(response: 0.14, dampingFraction: 0.84)) {
+								dragCenterX = x
+							}
+
+							let relativeX = x - innerPad
+							let hoveredIdx = min(max(Int(relativeX / tabW), 0), count - 1)
+							if hoveredIdx != lastHoveredIndex {
+								lastHoveredIndex = hoveredIdx
+								UISelectionFeedbackGenerator().selectionChanged()
+							}
+						}
+						.onEnded { value in
+							let relativeX = value.location.x - innerPad
+							let finalIdx = min(max(Int(relativeX / tabW), 0), count - 1)
+							let targetTab = visualTabs[finalIdx]
+							UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+							withAnimation(.spring(response: 0.34, dampingFraction: 0.68)) {
+								selectedTab = targetTab
+								isDraggingPill = false
+								dragCenterX = nil
+								dragVelocityX = 0
+								lastDragX = nil
+								lastHoveredIndex = -1
+							}
+						}
 				)
-				.shadow(color: Color.black.opacity(0.45), radius: 18, y: 8)
 			}
-			.buttonStyle(.plain)
+			.frame(height: 60)
 		}
-		.environment(\.layoutDirection, .rightToLeft)
+		.environment(\.layoutDirection, .leftToRight)
 	}
 }
 
