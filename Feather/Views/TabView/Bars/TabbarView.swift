@@ -712,8 +712,8 @@ struct RoomFloatingGlassTabBar: View {
 						.fill(
 							LinearGradient(
 								colors: [
-									Color.white.opacity(0.10),
-									Color.black.opacity(0.26)
+									Color.white.opacity(0.14),
+									Color.black.opacity(0.14)
 								],
 								startPoint: .top,
 								endPoint: .bottom
@@ -726,17 +726,17 @@ struct RoomFloatingGlassTabBar: View {
 					.stroke(
 						LinearGradient(
 							colors: [
-								Color.white.opacity(0.45),
-								Color.white.opacity(0.08),
-								Color.white.opacity(0.26)
+								Color.white.opacity(0.55),
+								Color.white.opacity(0.06),
+								Color.white.opacity(0.32)
 							],
 							startPoint: .topLeading,
 							endPoint: .bottomTrailing
 						),
-						lineWidth: 1.0
+						lineWidth: 1.05
 					)
 			)
-			.shadow(color: Color.black.opacity(0.42), radius: 18, y: 8)
+			.shadow(color: Color.black.opacity(0.38), radius: 18, y: 8)
 
 			// زر البحث الدائري الزجاجي المستقل بجانب الشريط
 			Button {
@@ -753,7 +753,7 @@ struct RoomFloatingGlassTabBar: View {
 						.fill(
 							isSearchActive
 								? activeAccent.opacity(0.24)
-								: Color.black.opacity(0.24)
+								: Color.black.opacity(0.14)
 						)
 					Image(systemName: "magnifyingglass")
 						.font(.system(size: 22, weight: .semibold))
@@ -765,7 +765,7 @@ struct RoomFloatingGlassTabBar: View {
 						.stroke(
 							LinearGradient(
 								colors: [
-									isSearchActive ? activeAccent.opacity(0.75) : Color.white.opacity(0.45),
+									isSearchActive ? activeAccent.opacity(0.75) : Color.white.opacity(0.55),
 									Color.white.opacity(0.10)
 								],
 								startPoint: .top,
@@ -808,46 +808,49 @@ struct RoomCountBadge: View {
 
 struct RoomTopHeaderActions: View {
 	@ObservedObject var viewModel: RoomStoreViewModel
+	var showNotificationsBell: Bool = true
 	var onNotificationsTap: () -> Void
 	var onSettingsTap: () -> Void
 
 	var body: some View {
 		HStack(spacing: 8) {
-			Button(action: onNotificationsTap) {
-				ZStack(alignment: .topTrailing) {
-					Circle()
-						.fill(.ultraThinMaterial)
-						.frame(width: 40, height: 40)
-						.overlay(
-							Circle()
-								.fill(Color(white: 0.14).opacity(0.75))
-						)
-						.overlay(
-							Circle()
-								.stroke(Color.white.opacity(0.14), lineWidth: 0.8)
-						)
-						.overlay(
-							Image(systemName: viewModel.unreadNotificationsCount > 0 ? "bell.badge.fill" : "bell.fill")
-								.font(.system(size: 16, weight: .semibold))
-								.foregroundStyle(viewModel.unreadNotificationsCount > 0 ? Color(red: 0.20, green: 0.68, blue: 1.0) : .white)
-						)
-
-					if viewModel.unreadNotificationsCount > 0 {
-						Text(viewModel.unreadNotificationsCount > 99 ? "99+" : "\(viewModel.unreadNotificationsCount)")
-							.font(.system(size: 9.5, weight: .bold))
-							.foregroundStyle(.white)
-							.padding(.horizontal, 4.5)
-							.frame(minWidth: 17, minHeight: 17)
-							.background(Color.red)
-							.clipShape(Capsule())
+			if showNotificationsBell {
+				Button(action: onNotificationsTap) {
+					ZStack(alignment: .topTrailing) {
+						Circle()
+							.fill(.ultraThinMaterial)
+							.frame(width: 40, height: 40)
 							.overlay(
-								Capsule().stroke(Color.black, lineWidth: 1.4)
+								Circle()
+									.fill(Color(white: 0.14).opacity(0.75))
 							)
-							.offset(x: 3, y: -3)
+							.overlay(
+								Circle()
+									.stroke(Color.white.opacity(0.14), lineWidth: 0.8)
+							)
+							.overlay(
+								Image(systemName: viewModel.unreadNotificationsCount > 0 ? "bell.badge.fill" : "bell.fill")
+									.font(.system(size: 16, weight: .semibold))
+									.foregroundStyle(viewModel.unreadNotificationsCount > 0 ? Color(red: 0.20, green: 0.68, blue: 1.0) : .white)
+							)
+
+						if viewModel.unreadNotificationsCount > 0 {
+							Text(viewModel.unreadNotificationsCount > 99 ? "99+" : "\(viewModel.unreadNotificationsCount)")
+								.font(.system(size: 9.5, weight: .bold))
+								.foregroundStyle(.white)
+								.padding(.horizontal, 4.5)
+								.frame(minWidth: 17, minHeight: 17)
+								.background(Color.red)
+								.clipShape(Capsule())
+								.overlay(
+									Capsule().stroke(Color.black, lineWidth: 1.4)
+								)
+								.offset(x: 3, y: -3)
+						}
 					}
 				}
+				.buttonStyle(.plain)
 			}
-			.buttonStyle(.plain)
 
 			RoomAppIconSettingsButton(action: onSettingsTap)
 		}
@@ -2124,62 +2127,444 @@ struct RoomOptionalUpdateBannerCard: View {
 	}
 }
 
+// MARK: - نموذج مصدر خارجي مباشر + تحميله وعرض تطبيقاته داخل تبويب المصادر
+struct RoomExternalSourceItem: Identifiable, Equatable {
+	let id: String
+	let name: String
+	let subtitle: String
+	let iconURL: String?
+	let sourceURL: String
+	let apps: [RoomStoreApp]
+	let isOfficialRoom: Bool
+	let isUserAdded: Bool
+	let altSourceObjectID: NSManagedObjectID?
+
+	static func == (lhs: RoomExternalSourceItem, rhs: RoomExternalSourceItem) -> Bool {
+		lhs.id == rhs.id && lhs.apps.count == rhs.apps.count && lhs.name == rhs.name
+	}
+}
+
+private struct RoomRawAltRepo: Decodable {
+	let name: String?
+	let subtitle: String?
+	let description: String?
+	let iconURL: String?
+	let apps: [RoomRawAltApp]?
+}
+
+private struct RoomRawAltApp: Decodable {
+	let name: String?
+	let bundleIdentifier: String?
+	let subtitle: String?
+	let localizedDescription: String?
+	let iconURL: String?
+	let version: String?
+	let downloadURL: String?
+	let size: Int64?
+	let screenshotURLs: [String]?
+	let versions: [RoomRawAltVersion]?
+}
+
+private struct RoomRawAltVersion: Decodable {
+	let version: String?
+	let downloadURL: String?
+	let size: Int64?
+}
+
+@MainActor
+final class RoomSourcesHubStore: ObservableObject {
+	static let shared = RoomSourcesHubStore()
+
+	@Published var builtInSources: [RoomExternalSourceItem] = []
+	@Published var userSourcesData: [RoomExternalSourceItem] = []
+	@Published var isLoadingSources = false
+	@Published var lastStatusText: String = "المصادر محدّثة وجاهزة ✓"
+
+	private var didLoadBuiltIns = false
+
+	static let curatedSourceURLs: [(name: String, url: String, subtitle: String)] = [
+		("SideStore Team Picks", "https://community-apps.sidestore.io/sidecommunity.json", "أفضل تطبيقات مجتمع SideStore"),
+		("UTM Repository", "https://alt.getutm.app", "محاكي الأنظمة الشهير UTM"),
+		("Manic EMU", "https://apps.manicemu.site/altstore", "محاكي ألعاب كلاسيكية سريع"),
+		("Provenance Emulator", "https://provenance-emu.com/apps.json", "محاكي ألعاب متعدد المنصات"),
+		("OatmealDome's AltStore", "https://altstore.oatmealdome.me/", "DolphiniOS وأدوات مميزة"),
+		("PokeMMO", "https://pokemmo.com/altstore", "لعبة PokeMMO الرسمية"),
+		("Aidoku", "https://raw.githubusercontent.com/Aidoku/Aidoku/altstore/apps.json", "قارئ مانجا احترافي"),
+		("Flycast", "https://github.com/chachillie/Flycast-iOS/raw/main/flycast-ios.json", "محاكي Dreamcast"),
+		("iTorrent", "https://xitrix.github.io/iTorrent/AltStore.json", "مدير تحميل تورنت للآيفون"),
+		("LiveContainer", "https://raw.githubusercontent.com/LiveContainer/LiveContainer/refs/heads/main/apps.json", "تشغيل تطبيقات غير محدودة"),
+		("StikDebug Source", "https://stikdebug.xyz/index.json", "أدوات JIT و StikDebug"),
+		("Feather Official", "https://raw.githubusercontent.com/claration/Feather/refs/heads/main/app-repo.json", "مصدر Feather الرسمي")
+	]
+
+	func loadAllSources(userAltSources: [AltSource], forceRefresh: Bool = false) async {
+		guard !isLoadingSources else { return }
+		if didLoadBuiltIns && !forceRefresh && !builtInSources.isEmpty {
+			await loadUserAddedSources(userAltSources)
+			return
+		}
+		isLoadingSources = true
+		lastStatusText = "جاري تحميل وتحديث المصادر..."
+
+		async let builtInsTask = fetchCuratedSources()
+		async let userTask = fetchUserSources(userAltSources)
+		let (builtIns, userItems) = await (builtInsTask, userTask)
+
+		if !builtIns.isEmpty {
+			self.builtInSources = builtIns
+			self.didLoadBuiltIns = true
+		}
+		self.userSourcesData = userItems
+		self.isLoadingSources = false
+		let total = 1 + builtInSources.count + userSourcesData.count
+		self.lastStatusText = "تم تحديث \(total) مصدر جاهز للتثبيت المباشر ✓"
+	}
+
+	private func loadUserAddedSources(_ userAltSources: [AltSource]) async {
+		let items = await fetchUserSources(userAltSources)
+		self.userSourcesData = items
+	}
+
+	private func fetchCuratedSources() async -> [RoomExternalSourceItem] {
+		await withTaskGroup(of: (Int, RoomExternalSourceItem?).self) { group in
+			for (idx, entry) in Self.curatedSourceURLs.enumerated() {
+				group.addTask {
+					let item = await Self.fetchSingleSource(
+						urlString: entry.url,
+						fallbackName: entry.name,
+						fallbackSubtitle: entry.subtitle,
+						isUserAdded: false,
+						objectID: nil
+					)
+					return (idx, item)
+				}
+			}
+			var indexed: [(Int, RoomExternalSourceItem)] = []
+			for await (idx, item) in group {
+				if let item { indexed.append((idx, item)) }
+			}
+			return indexed.sorted(by: { $0.0 < $1.0 }).map(\.1)
+		}
+	}
+
+	private func fetchUserSources(_ altSources: [AltSource]) async -> [RoomExternalSourceItem] {
+		let entries: [(name: String, url: String, objID: NSManagedObjectID)] = altSources.compactMap { src in
+			guard let urlStr = src.sourceURL?.absoluteString, !urlStr.isEmpty else { return nil }
+			return (src.name ?? urlStr, urlStr, src.objectID)
+		}
+		guard !entries.isEmpty else { return [] }
+		return await withTaskGroup(of: RoomExternalSourceItem?.self) { group in
+			for entry in entries {
+				group.addTask {
+					await Self.fetchSingleSource(
+						urlString: entry.url,
+						fallbackName: entry.name,
+						fallbackSubtitle: entry.url,
+						isUserAdded: true,
+						objectID: entry.objID
+					)
+				}
+			}
+			var result: [RoomExternalSourceItem] = []
+			for await item in group {
+				if let item { result.append(item) }
+			}
+			return result
+		}
+	}
+
+	private static func fetchSingleSource(
+		urlString: String,
+		fallbackName: String,
+		fallbackSubtitle: String,
+		isUserAdded: Bool,
+		objectID: NSManagedObjectID?
+	) async -> RoomExternalSourceItem? {
+		guard let url = URL(string: urlString) else { return nil }
+		var req = URLRequest(url: url)
+		req.timeoutInterval = 8
+		req.cachePolicy = .returnCacheDataElseLoad
+		do {
+			let (data, response) = try await URLSession.shared.data(for: req)
+			if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+				return nil
+			}
+			let repo = try JSONDecoder().decode(RoomRawAltRepo.self, from: data)
+			let rawApps = repo.apps ?? []
+			let mappedApps: [RoomStoreApp] = rawApps.compactMap { raw in
+				let appName = (raw.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+				guard !appName.isEmpty else { return nil }
+				let latestVer = raw.versions?.first
+				let dl = (raw.downloadURL ?? latestVer?.downloadURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+				guard !dl.isEmpty else { return nil }
+				let ver = (raw.version ?? latestVer?.version ?? "1.0").trimmingCharacters(in: .whitespacesAndNewlines)
+				let bytes = raw.size ?? latestVer?.size ?? 0
+				let sizeStr: String = bytes > 0
+					? String(format: "%.1f MB", Double(bytes) / (1024.0 * 1024.0))
+					: "متغير"
+				let bid = (raw.bundleIdentifier ?? "com.room.source.\(appName.lowercased())")
+				let desc = raw.localizedDescription ?? raw.subtitle ?? "تطبيق من مصدر \(repo.name ?? fallbackName)"
+				return RoomStoreApp(
+					id: "src_\(urlString.hashValue)_\(bid)_\(appName)",
+					name: appName,
+					subtitle: raw.subtitle ?? (repo.name ?? fallbackName),
+					description: desc,
+					category: "apps",
+					subCategory: "tools",
+					featured: false,
+					featuredTitle: nil,
+					featuredSubtitle: nil,
+					version: ver.isEmpty ? "1.0" : ver,
+					size: sizeStr,
+					minIOS: "iOS 15.0+",
+					updatedAt: "حديثاً",
+					downloads: nil,
+					languages: "متعدد",
+					bundleId: bid,
+					iconURL: raw.iconURL ?? repo.iconURL ?? "",
+					bannerURL: nil,
+					screenshotURLs: raw.screenshotURLs ?? [],
+					downloadURL: dl
+				)
+			}
+			let icon = (repo.iconURL?.isEmpty == false ? repo.iconURL : mappedApps.first?.iconURL)
+			let displayName = (repo.name?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) ? repo.name! : fallbackName
+			let displaySub = (repo.subtitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) ? repo.subtitle! : fallbackSubtitle
+			return RoomExternalSourceItem(
+				id: urlString,
+				name: displayName,
+				subtitle: displaySub,
+				iconURL: icon,
+				sourceURL: urlString,
+				apps: mappedApps,
+				isOfficialRoom: false,
+				isUserAdded: isUserAdded,
+				altSourceObjectID: objectID
+			)
+		} catch {
+			return nil
+		}
+	}
+}
+
 struct RoomSourcesAndLibraryView: View {
 	let sourcesTab: TabEnum
 	@ObservedObject var viewModel: RoomStoreViewModel
+	@StateObject private var hubStore = RoomSourcesHubStore.shared
 	@State private var selectedSection = 0
 	@State private var showSettings = false
-	@State private var showNotifications = false
+	@State private var showAddSource = false
+	@State private var selectedSourceForDetail: RoomExternalSourceItem? = nil
+	@State private var sourceSearchText = ""
 	@Namespace private var segNS
+
+	@FetchRequest(
+		entity: AltSource.entity(),
+		sortDescriptors: [NSSortDescriptor(keyPath: \AltSource.name, ascending: true)],
+		animation: .snappy
+	) private var savedAltSources: FetchedResults<AltSource>
+
+	@FetchRequest(
+		entity: Signed.entity(),
+		sortDescriptors: [NSSortDescriptor(keyPath: \Signed.date, ascending: false)]
+	) private var signedApps: FetchedResults<Signed>
+
+	@FetchRequest(
+		entity: Imported.entity(),
+		sortDescriptors: [NSSortDescriptor(keyPath: \Imported.date, ascending: false)]
+	) private var importedApps: FetchedResults<Imported>
 
 	private var updatesCount: Int {
 		viewModel.availableAppUpdates.count
 	}
 
-	private var segmentItems: [(tag: Int, title: String)] {
+	private var libraryCount: Int {
+		signedApps.count + importedApps.count
+	}
+
+	private var totalSourcesCount: Int {
+		1 + hubStore.userSourcesData.count + hubStore.builtInSources.count
+	}
+
+	private var currentTitle: String {
+		switch selectedSection {
+		case 0: return "المصادر"
+		case 1: return "المكتبة"
+		default: return "التحديثات"
+		}
+	}
+
+	private var liveStatusText: String {
+		switch selectedSection {
+		case 0:
+			return hubStore.isLoadingSources
+				? "جاري تحديث وتحميل المصادر..."
+				: hubStore.lastStatusText
+		case 1:
+			return "المكتبة جاهزة · \(signedApps.count) موقّع · \(importedApps.count) مستورد"
+		default:
+			if viewModel.isLoading {
+				return "جاري الفحص عن التحديثات الجديدة..."
+			}
+			return updatesCount > 0
+				? "يتوفر \(updatesCount) تحديث جاهز للتثبيت الآن"
+				: "جميع تطبيقاتك المثبّتة محدّثة ✓"
+		}
+	}
+
+	private var isStatusBusy: Bool {
+		(selectedSection == 0 && hubStore.isLoadingSources)
+			|| (selectedSection == 2 && viewModel.isLoading)
+	}
+
+	private var segmentItems: [(tag: Int, title: String, icon: String, badge: Int)] {
 		[
-			(0, "المصادر"),
-			(1, "المكتبة"),
-			(2, "التحديثات")
+			(0, "المصادر", "globe", totalSourcesCount),
+			(1, "المكتبة", "square.stack.3d.up.fill", libraryCount),
+			(2, "التحديثات", "arrow.triangle.2.circlepath", updatesCount)
 		]
+	}
+
+	private var officialRoomSource: RoomExternalSourceItem {
+		RoomExternalSourceItem(
+			id: "room_official_dr_doom",
+			name: "مصدر Room الرسمي",
+			subtitle: "dr-doom.co.uk · المصدر الموحد الرسمي لتطبيقات وألعاب المتجر",
+			iconURL: nil,
+			sourceURL: "https://dr-doom.co.uk/apps.json",
+			apps: viewModel.allApps,
+			isOfficialRoom: true,
+			isUserAdded: false,
+			altSourceObjectID: nil
+		)
+	}
+
+	private var filteredExternalSources: [RoomExternalSourceItem] {
+		let combined = hubStore.userSourcesData + hubStore.builtInSources
+		let q = sourceSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+		if q.isEmpty { return combined }
+		return combined.filter {
+			$0.name.lowercased().contains(q)
+				|| $0.subtitle.lowercased().contains(q)
+				|| $0.apps.contains(where: { $0.name.lowercased().contains(q) })
+		}
 	}
 
 	var body: some View {
 		VStack(spacing: 0) {
-			HStack(spacing: 10) {
-				// شريط التبويب الثلاثي المدمج: المصادر | المكتبة | التحديثات
-				HStack(spacing: 3) {
+			// 1) الهيدر العلوي النظيف (بدون أيقونة الإشعارات — الإشعارات في اليوم فقط)
+			VStack(spacing: 12) {
+				HStack(alignment: .center, spacing: 10) {
+					VStack(alignment: .leading, spacing: 3) {
+						Text(currentTitle)
+							.font(.system(size: 32, weight: .heavy))
+							.foregroundStyle(.white)
+					}
+
+					Spacer()
+
+					if selectedSection == 0 {
+						Button {
+							showAddSource = true
+						} label: {
+							Image(systemName: "plus")
+								.font(.system(size: 16, weight: .bold))
+								.foregroundStyle(.white)
+								.frame(width: 38, height: 38)
+								.background(Color(white: 0.14))
+								.clipShape(Circle())
+								.overlay(Circle().stroke(Color.white.opacity(0.14), lineWidth: 0.8))
+						}
+						.buttonStyle(.plain)
+
+						Button {
+							Task {
+								await hubStore.loadAllSources(userAltSources: Array(savedAltSources), forceRefresh: true)
+							}
+						} label: {
+							Image(systemName: "arrow.clockwise")
+								.font(.system(size: 15, weight: .bold))
+								.foregroundStyle(Color(red: 0.16, green: 0.68, blue: 1.0))
+								.frame(width: 38, height: 38)
+								.background(Color(white: 0.14))
+								.clipShape(Circle())
+								.overlay(Circle().stroke(Color.white.opacity(0.14), lineWidth: 0.8))
+						}
+						.buttonStyle(.plain)
+					}
+
+					RoomAppIconSettingsButton {
+						showSettings = true
+					}
+				}
+
+				// 2) شريط الحالة المباشر (يعرض حالة المصادر / المكتبة / جاري التحديث)
+				HStack(spacing: 8) {
+					if isStatusBusy {
+						ProgressView()
+							.scaleEffect(0.75)
+							.tint(Color(red: 0.16, green: 0.68, blue: 1.0))
+					} else {
+						Circle()
+							.fill(selectedSection == 2 && updatesCount > 0 ? Color(red: 0.16, green: 0.68, blue: 1.0) : Color(red: 0.24, green: 0.88, blue: 0.52))
+							.frame(width: 8, height: 8)
+					}
+
+					Text(liveStatusText)
+						.font(.system(size: 12.5, weight: .semibold))
+						.foregroundStyle(Color.white.opacity(0.82))
+						.lineLimit(1)
+
+					Spacer()
+				}
+				.padding(.horizontal, 12)
+				.padding(.vertical, 8)
+				.background(Color(white: 0.10))
+				.clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+				.overlay(
+					RoundedRectangle(cornerRadius: 12, style: .continuous)
+						.stroke(Color.white.opacity(0.09), lineWidth: 0.8)
+				)
+
+				// 3) شريط التبويب الثلاثي الزجاجي النازل بشكل مريح: المصادر | المكتبة | التحديثات
+				HStack(spacing: 4) {
 					ForEach(segmentItems, id: \.tag) { item in
 						let isActive = (selectedSection == item.tag)
 						Button {
 							UIImpactFeedbackGenerator(style: .light).impactOccurred()
-							withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+							withAnimation(.spring(response: 0.28, dampingFraction: 0.80)) {
 								selectedSection = item.tag
 							}
 						} label: {
-							HStack(spacing: 4) {
+							HStack(spacing: 5) {
+								Image(systemName: item.icon)
+									.font(.system(size: 12, weight: .bold))
 								Text(item.title)
 									.font(.system(size: 13, weight: isActive ? .bold : .semibold))
-									.foregroundStyle(isActive ? .white : Color.white.opacity(0.68))
 									.lineLimit(1)
 									.minimumScaleFactor(0.85)
 
-								if item.tag == 2 && updatesCount > 0 {
-									Text("\(min(updatesCount, 99))")
+								if item.badge > 0 {
+									Text("\(min(item.badge, 99))")
 										.font(.system(size: 10, weight: .bold))
-										.foregroundStyle(.white)
+										.foregroundStyle(isActive ? .white : Color.white.opacity(0.85))
 										.padding(.horizontal, 5)
-										.frame(minWidth: 16, minHeight: 16)
-										.background(Color(red: 0.14, green: 0.56, blue: 1.0))
+										.frame(minWidth: 17, minHeight: 17)
+										.background(item.tag == 2 ? Color(red: 0.14, green: 0.58, blue: 1.0) : Color.white.opacity(0.16))
 										.clipShape(Capsule())
 								}
 							}
+							.foregroundStyle(isActive ? Color(red: 0.16, green: 0.68, blue: 1.0) : Color.white.opacity(0.72))
 							.frame(maxWidth: .infinity)
-							.frame(height: 34)
+							.frame(height: 38)
 							.background {
 								if isActive {
 									Capsule(style: .continuous)
-										.fill(Color(white: 0.26))
+										.fill(Color(white: 0.20))
+										.overlay(
+											Capsule(style: .continuous)
+												.stroke(Color.white.opacity(0.24), lineWidth: 0.8)
+										)
 										.matchedGeometryEffect(id: "room_sources_seg", in: segNS)
 								}
 							}
@@ -2188,26 +2573,22 @@ struct RoomSourcesAndLibraryView: View {
 						.buttonStyle(.plain)
 					}
 				}
-				.padding(3)
-				.frame(height: 40)
-				.background(Color(white: 0.13))
+				.padding(4)
+				.frame(height: 46)
+				.background(.ultraThinMaterial)
+				.background(Color(white: 0.11).opacity(0.75))
 				.clipShape(Capsule())
 				.overlay(
-					Capsule().stroke(Color.white.opacity(0.10), lineWidth: 0.7)
-				)
-
-				RoomTopHeaderActions(
-					viewModel: viewModel,
-					onNotificationsTap: { showNotifications = true },
-					onSettingsTap: { showSettings = true }
+					Capsule().stroke(Color.white.opacity(0.14), lineWidth: 0.9)
 				)
 			}
-			.padding(.horizontal, 14)
-			.padding(.vertical, 8)
+			.padding(.horizontal, 16)
+			.padding(.top, 8)
+			.padding(.bottom, 10)
 			.background(Color.black)
 
 			if selectedSection == 0 {
-				TabEnum.view(for: sourcesTab)
+				_sourcesListContent()
 			} else if selectedSection == 1 {
 				TabEnum.view(for: .library)
 			} else {
@@ -2216,12 +2597,403 @@ struct RoomSourcesAndLibraryView: View {
 		}
 		.background(Color.black.ignoresSafeArea())
 		.environment(\.layoutDirection, .rightToLeft)
-		.sheet(isPresented: $showNotifications) {
-			RoomNotificationCenterView(viewModel: viewModel)
+		.task {
+			await hubStore.loadAllSources(userAltSources: Array(savedAltSources))
+		}
+		.onChange(of: savedAltSources.count) { _ in
+			Task {
+				await hubStore.loadAllSources(userAltSources: Array(savedAltSources), forceRefresh: false)
+			}
 		}
 		.sheet(isPresented: $showSettings) {
 			TabEnum.view(for: .settings)
 		}
+		.sheet(isPresented: $showAddSource) {
+			SourcesAddView()
+				.presentationDetents([.medium, .large])
+		}
+		.sheet(item: $selectedSourceForDetail) { src in
+			RoomSourceAppsSheet(source: src, viewModel: viewModel)
+		}
+	}
+
+	@ViewBuilder
+	private func _sourcesListContent() -> some View {
+		ScrollView(showsIndicators: false) {
+			VStack(alignment: .leading, spacing: 14) {
+				// شريط البحث عن مصدر
+				HStack(spacing: 8) {
+					Image(systemName: "magnifyingglass")
+						.foregroundStyle(Color.white.opacity(0.5))
+					TextField("ابحث عن مصدر أو تطبيق...", text: $sourceSearchText)
+						.foregroundStyle(.white)
+						.font(.system(size: 14.5))
+					if !sourceSearchText.isEmpty {
+						Button {
+							sourceSearchText = ""
+						} label: {
+							Image(systemName: "xmark.circle.fill")
+								.foregroundStyle(Color.white.opacity(0.5))
+						}
+						.buttonStyle(.plain)
+					}
+				}
+				.padding(.horizontal, 14)
+				.frame(height: 42)
+				.background(Color(white: 0.11))
+				.clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+				.overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.white.opacity(0.09), lineWidth: 0.8))
+
+				// 1) المصدر الرسمي الخاص بك (مصدر Room / dr-doom.co.uk) في الصدارة بأيقونة التطبيق
+				Button {
+					UIImpactFeedbackGenerator(style: .light).impactOccurred()
+					selectedSourceForDetail = officialRoomSource
+				} label: {
+					HStack(spacing: 14) {
+						ZStack {
+							RoundedRectangle(cornerRadius: 16, style: .continuous)
+								.fill(Color(red: 0.05, green: 0.09, blue: 0.12))
+								.frame(width: 60, height: 60)
+								.overlay(
+									RoundedRectangle(cornerRadius: 16, style: .continuous)
+										.stroke(Color(red: 0.22, green: 0.86, blue: 0.52).opacity(0.55), lineWidth: 1.2)
+								)
+							FRAppIconView(size: 50)
+								.clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+						}
+
+						VStack(alignment: .leading, spacing: 4) {
+							HStack(spacing: 6) {
+								Text(officialRoomSource.name)
+									.font(.system(size: 17, weight: .heavy))
+									.foregroundStyle(.white)
+									.lineLimit(1)
+								Image(systemName: "checkmark.seal.fill")
+									.font(.system(size: 14))
+									.foregroundStyle(Color(red: 0.24, green: 0.90, blue: 0.54))
+							}
+
+							Text("المصدر الرسمي الموحد · dr-doom.co.uk")
+								.font(.system(size: 12.5, weight: .medium))
+								.foregroundStyle(Color.white.opacity(0.68))
+								.lineLimit(1)
+
+							HStack(spacing: 6) {
+								Text("\(viewModel.allApps.count) تطبيق ولعبة")
+									.font(.system(size: 11, weight: .bold))
+									.foregroundStyle(Color(red: 0.24, green: 0.90, blue: 0.54))
+									.padding(.horizontal, 9)
+									.padding(.vertical, 3)
+									.background(Color(red: 0.24, green: 0.90, blue: 0.54).opacity(0.14))
+									.clipShape(Capsule())
+
+								Text("رسمي")
+									.font(.system(size: 10.5, weight: .bold))
+									.foregroundStyle(Color(red: 0.16, green: 0.68, blue: 1.0))
+									.padding(.horizontal, 8)
+									.padding(.vertical, 3)
+									.background(Color(red: 0.16, green: 0.68, blue: 1.0).opacity(0.14))
+									.clipShape(Capsule())
+							}
+						}
+
+						Spacer(minLength: 4)
+
+						Image(systemName: "chevron.left")
+							.font(.system(size: 14, weight: .bold))
+							.foregroundStyle(Color.white.opacity(0.45))
+					}
+					.padding(14)
+					.background(
+						LinearGradient(
+							colors: [
+								Color(red: 0.06, green: 0.12, blue: 0.14),
+								Color(red: 0.05, green: 0.07, blue: 0.10)
+							],
+							startPoint: .topLeading,
+							endPoint: .bottomTrailing
+						)
+					)
+					.clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+					.overlay(
+						RoundedRectangle(cornerRadius: 20, style: .continuous)
+							.stroke(Color(red: 0.24, green: 0.90, blue: 0.54).opacity(0.38), lineWidth: 1.0)
+					)
+				}
+				.buttonStyle(.plain)
+
+				// 2) كل المصادر الجاهزة والمضافة مباشرة أمامك
+				HStack {
+					Text("المصادر المتوفرة")
+						.font(.system(size: 16, weight: .bold))
+						.foregroundStyle(.white)
+					Spacer()
+					Button {
+						showAddSource = true
+					} label: {
+						Label("إضافة مصدر برابط", systemImage: "plus.circle.fill")
+							.font(.system(size: 12.5, weight: .bold))
+							.foregroundStyle(Color(red: 0.16, green: 0.68, blue: 1.0))
+					}
+					.buttonStyle(.plain)
+				}
+				.padding(.top, 4)
+
+				if hubStore.isLoadingSources && filteredExternalSources.isEmpty {
+					VStack(spacing: 12) {
+						ProgressView()
+							.tint(Color(red: 0.16, green: 0.68, blue: 1.0))
+							.scaleEffect(1.1)
+						Text("جاري تحميل المصادر وتطبيقاتها...")
+							.font(.subheadline.weight(.medium))
+							.foregroundStyle(Color.white.opacity(0.7))
+					}
+					.frame(maxWidth: .infinity)
+					.padding(.vertical, 36)
+				} else {
+					LazyVStack(spacing: 10) {
+						ForEach(filteredExternalSources) { src in
+							Button {
+								UIImpactFeedbackGenerator(style: .light).impactOccurred()
+								selectedSourceForDetail = src
+							} label: {
+								HStack(spacing: 12) {
+									RoomAppIconView(urlString: src.iconURL ?? "", size: 48, radius: 12, appName: src.name)
+
+									VStack(alignment: .leading, spacing: 3) {
+										HStack(spacing: 5) {
+											Text(src.name)
+												.font(.system(size: 15.5, weight: .bold))
+												.foregroundStyle(.white)
+												.lineLimit(1)
+											if src.isUserAdded {
+												Text("مضاف")
+													.font(.system(size: 9.5, weight: .bold))
+													.foregroundStyle(.cyan)
+													.padding(.horizontal, 6)
+													.padding(.vertical, 2)
+													.background(Color.cyan.opacity(0.15))
+													.clipShape(Capsule())
+											}
+										}
+
+										Text(src.subtitle)
+											.font(.system(size: 12, weight: .medium))
+											.foregroundStyle(Color.white.opacity(0.58))
+											.lineLimit(1)
+									}
+
+									Spacer(minLength: 6)
+
+									Text("\(src.apps.count) تطبيق")
+										.font(.system(size: 11.5, weight: .bold))
+										.foregroundStyle(Color(red: 0.16, green: 0.68, blue: 1.0))
+										.padding(.horizontal, 10)
+										.padding(.vertical, 5)
+										.background(Color(red: 0.16, green: 0.68, blue: 1.0).opacity(0.14))
+										.clipShape(Capsule())
+
+									Image(systemName: "chevron.left")
+										.font(.system(size: 12, weight: .semibold))
+										.foregroundStyle(Color.white.opacity(0.35))
+								}
+								.padding(12)
+								.background(Color(white: 0.09))
+								.clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+								.overlay(
+									RoundedRectangle(cornerRadius: 18, style: .continuous)
+										.stroke(Color.white.opacity(0.08), lineWidth: 0.8)
+								)
+							}
+							.buttonStyle(.plain)
+							.contextMenu {
+								if src.isUserAdded, let oid = src.altSourceObjectID,
+								   let target = savedAltSources.first(where: { $0.objectID == oid }) {
+									Button("حذف المصدر", systemImage: "trash", role: .destructive) {
+										Storage.shared.deleteSource(for: target)
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+			.padding(.horizontal, 16)
+			.padding(.top, 8)
+			.padding(.bottom, 120)
+		}
+	}
+}
+
+// MARK: - شاشة عرض التطبيقات بداخل أي مصدر عند الضغط عليه
+struct RoomSourceAppsSheet: View {
+	let source: RoomExternalSourceItem
+	@ObservedObject var viewModel: RoomStoreViewModel
+	@Environment(\.dismiss) private var dismiss
+	@State private var searchText = ""
+	@State private var selectedApp: RoomStoreApp? = nil
+	@State private var visibleCount = 60
+
+	private var filteredApps: [RoomStoreApp] {
+		let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+		if q.isEmpty { return source.apps }
+		return source.apps.filter {
+			$0.name.lowercased().contains(q)
+				|| $0.subtitle.lowercased().contains(q)
+				|| $0.safeBundleId.lowercased().contains(q)
+		}
+	}
+
+	var body: some View {
+		NavigationStack {
+			ZStack {
+				Color.black.ignoresSafeArea()
+
+				ScrollView(showsIndicators: false) {
+					VStack(alignment: .leading, spacing: 14) {
+						// بطاقة تعريف المصدر
+						HStack(spacing: 14) {
+							if source.isOfficialRoom {
+								FRAppIconView(size: 56)
+									.clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+							} else {
+								RoomAppIconView(urlString: source.iconURL ?? "", size: 56, radius: 14, appName: source.name)
+							}
+
+							VStack(alignment: .leading, spacing: 4) {
+								Text(source.name)
+									.font(.system(size: 19, weight: .heavy))
+									.foregroundStyle(.white)
+								Text(source.subtitle)
+									.font(.caption)
+									.foregroundStyle(Color.white.opacity(0.65))
+									.lineLimit(2)
+								Text("\(source.apps.count) تطبيق متوفر للتثبيت المباشر")
+									.font(.caption.bold())
+									.foregroundStyle(Color(red: 0.16, green: 0.68, blue: 1.0))
+							}
+							Spacer()
+						}
+						.padding(14)
+						.background(Color(white: 0.09))
+						.clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+						.overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.white.opacity(0.10), lineWidth: 0.8))
+
+						// بحث داخل تطبيقات المصدر
+						HStack(spacing: 8) {
+							Image(systemName: "magnifyingglass")
+								.foregroundStyle(Color.white.opacity(0.5))
+							TextField("ابحث داخل \(source.name)...", text: $searchText)
+								.foregroundStyle(.white)
+								.font(.system(size: 14))
+							if !searchText.isEmpty {
+								Button { searchText = "" } label: {
+									Image(systemName: "xmark.circle.fill").foregroundStyle(Color.white.opacity(0.5))
+								}
+								.buttonStyle(.plain)
+							}
+						}
+						.padding(.horizontal, 12)
+						.frame(height: 40)
+						.background(Color(white: 0.11))
+						.clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+						if filteredApps.isEmpty {
+							VStack(spacing: 10) {
+								Image(systemName: "tray")
+									.font(.largeTitle)
+									.foregroundStyle(.gray)
+								Text("لا توجد تطبيقات مطابقة")
+									.font(.subheadline.bold())
+									.foregroundStyle(.white.opacity(0.7))
+							}
+							.frame(maxWidth: .infinity)
+							.padding(.vertical, 40)
+						} else {
+							LazyVStack(spacing: 10) {
+								ForEach(filteredApps.prefix(visibleCount)) { app in
+									HStack(spacing: 12) {
+										RoomAppIconView(urlString: app.iconURL, size: 54, radius: 13, appName: app.name, bundleId: app.safeBundleId)
+
+										VStack(alignment: .leading, spacing: 3) {
+											Text(app.name)
+												.font(.system(size: 15, weight: .bold))
+												.foregroundStyle(.white)
+												.lineLimit(1)
+											Text("v\(app.version) · \(app.size)")
+												.font(.system(size: 12, weight: .medium))
+												.foregroundStyle(Color.white.opacity(0.58))
+												.lineLimit(1)
+										}
+
+										Spacer(minLength: 8)
+
+										Button {
+											viewModel.enqueueOrStartInstall(app: app)
+										} label: {
+											Text(viewModel.isAppInProgress(app) ? "جاري..." : "تثبيت")
+												.font(.system(size: 13.5, weight: .bold))
+												.foregroundStyle(.white)
+												.padding(.horizontal, 16)
+												.padding(.vertical, 7)
+												.background(Color(red: 0.14, green: 0.60, blue: 1.0))
+												.clipShape(Capsule())
+										}
+										.buttonStyle(.plain)
+									}
+									.padding(11)
+									.background(Color(white: 0.08))
+									.clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+									.contentShape(Rectangle())
+									.onTapGesture {
+										selectedApp = app
+									}
+								}
+
+								if visibleCount < filteredApps.count {
+									Button {
+										visibleCount += 60
+									} label: {
+										Text("عرض المزيد (\(filteredApps.count - visibleCount))")
+											.font(.subheadline.bold())
+											.foregroundStyle(Color(red: 0.16, green: 0.68, blue: 1.0))
+											.frame(maxWidth: .infinity)
+											.padding(.vertical, 12)
+											.background(Color(white: 0.10))
+											.clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+									}
+									.buttonStyle(.plain)
+								}
+							}
+						}
+					}
+					.padding(.horizontal, 16)
+					.padding(.top, 10)
+					.padding(.bottom, 40)
+				}
+			}
+			.navigationTitle(source.name)
+			.navigationBarTitleDisplayMode(.inline)
+			.toolbar {
+				ToolbarItem(placement: .topBarLeading) {
+					Button {
+						dismiss()
+					} label: {
+						Image(systemName: "xmark")
+							.font(.system(size: 13, weight: .bold))
+							.foregroundStyle(.white)
+							.frame(width: 32, height: 32)
+							.background(Color(white: 0.16))
+							.clipShape(Circle())
+					}
+				}
+			}
+			.sheet(item: $selectedApp) { app in
+				RoomAppDetailView(app: app, viewModel: viewModel)
+			}
+		}
+		.environment(\.layoutDirection, .rightToLeft)
+		.preferredColorScheme(.dark)
 	}
 }
 
@@ -6404,6 +7176,7 @@ struct RoomAppsView: View {
 					Spacer()
 					RoomTopHeaderActions(
 						viewModel: viewModel,
+						showNotificationsBell: false,
 						onNotificationsTap: { showNotifications = true },
 						onSettingsTap: { showSettings = true }
 					)
@@ -6552,6 +7325,7 @@ struct RoomGamesView: View {
 					Spacer()
 					RoomTopHeaderActions(
 						viewModel: viewModel,
+						showNotificationsBell: false,
 						onNotificationsTap: { showNotifications = true },
 						onSettingsTap: { showSettings = true }
 					)
@@ -6781,6 +7555,7 @@ struct RoomSearchView: View {
 						Spacer()
 						RoomTopHeaderActions(
 							viewModel: viewModel,
+							showNotificationsBell: false,
 							onNotificationsTap: { showNotifications = true },
 							onSettingsTap: { showSettings = true }
 						)
