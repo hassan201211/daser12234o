@@ -140,13 +140,27 @@ struct FeatherApp: App {
                 )
             }
         } else {
-            if url.pathExtension == "ipa" || url.pathExtension == "tipa" {
-                if FileManager.default.isFileFromFileProvider(at: url) {
-                    guard url.startAccessingSecurityScopedResource() else { return }
-                    FR.handlePackageFile(url) { _ in }
-                } else {
-                    FR.handlePackageFile(url) { _ in }
+            let ext = url.pathExtension.lowercased()
+            if ext == "ipa" || ext == "tipa" {
+                let didAccess = url.startAccessingSecurityScopedResource()
+                defer {
+                    if didAccess {
+                        url.stopAccessingSecurityScopedResource()
+                    }
                 }
+                let fm = FileManager.default
+                let tempDir = fm.temporaryDirectory.appendingPathComponent("FeatherOpenIn", isDirectory: true)
+                try? fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+                let copyURL = tempDir.appendingPathComponent("\(UUID().uuidString)_\(url.lastPathComponent)")
+                let finalURL: URL
+                if (try? fm.copyItem(at: url, to: copyURL)) != nil {
+                    finalURL = copyURL
+                } else {
+                    finalURL = url
+                }
+                let id = "FeatherManualDownload_\(UUID().uuidString)"
+                let dl = DownloadManager.shared.startArchive(from: finalURL, id: id)
+                try? DownloadManager.shared.handlePachageFile(url: finalURL, dl: dl)
                 return
             }
         }

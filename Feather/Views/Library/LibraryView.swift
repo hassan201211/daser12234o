@@ -72,6 +72,55 @@ struct LibraryView: View {
 	var body: some View {
 		NBNavigationView(.localized("Library")) {
 			NBListAdaptable {
+				Section {
+					HStack(spacing: 10) {
+						Button {
+							_isImportingPresenting = true
+						} label: {
+							HStack(spacing: 8) {
+								Image(systemName: "plus.app.fill")
+									.font(.system(size: 16, weight: .bold))
+								Text("استيراد وتوقيع ملف IPA")
+									.font(.system(size: 14, weight: .bold))
+									.lineLimit(1)
+							}
+							.foregroundStyle(Color(red: 0.04, green: 0.12, blue: 0.07))
+							.frame(maxWidth: .infinity)
+							.frame(height: 44)
+							.background(
+								LinearGradient(
+									colors: [
+										Color(red: 0.32, green: 0.96, blue: 0.56),
+										Color(red: 0.16, green: 0.84, blue: 0.48)
+									],
+									startPoint: .leading,
+									endPoint: .trailing
+								)
+							)
+							.clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+						}
+						.buttonStyle(.plain)
+
+						Button {
+							_isDownloadingPresenting = true
+						} label: {
+							Image(systemName: "link.badge.plus")
+								.font(.system(size: 17, weight: .bold))
+								.foregroundStyle(Color(red: 0.32, green: 0.96, blue: 0.56))
+								.frame(width: 46, height: 44)
+								.background(Color(red: 0.10, green: 0.20, blue: 0.14))
+								.clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+								.overlay(
+									RoundedRectangle(cornerRadius: 14, style: .continuous)
+										.stroke(Color(red: 0.32, green: 0.96, blue: 0.56).opacity(0.35), lineWidth: 0.9)
+								)
+						}
+						.buttonStyle(.plain)
+					}
+					.listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+					.listRowBackground(Color.clear)
+				}
+
 				if
 					!_filteredSignedApps.isEmpty,
 					_selectedScope == .all || _selectedScope == .signed
@@ -201,13 +250,7 @@ struct LibraryView: View {
 					allowedContentTypes:  [.ipa, .tipa],
 					allowsMultipleSelection: true,
 					onDocumentsPicked: { urls in
-						guard !urls.isEmpty else { return }
-						
-						for url in urls {
-							let id = "FeatherManualDownload_\(UUID().uuidString)"
-							let dl = downloadManager.startArchive(from: url, id: id)
-							try? downloadManager.handlePachageFile(url: url, dl: dl)
-						}
+						_importExternalIPAURLs(urls)
 					}
 				)
 				.ignoresSafeArea()
@@ -219,13 +262,23 @@ struct LibraryView: View {
 					_alertDownloadString = ""
 				}
 				Button(.localized("OK")) {
-					if let url = URL(string: _alertDownloadString) {
+					if let url = URL(string: _alertDownloadString.trimmingCharacters(in: .whitespacesAndNewlines)) {
 						_ = downloadManager.startDownload(from: url, id: "FeatherManualDownload_\(UUID().uuidString)")
 					}
+					_alertDownloadString = ""
 				}
 			}
-			.onReceive(NotificationCenter.default.publisher(for: Notification.Name("Feather.installApp"))) { _ in
-				if let latest = _signedApps.first {
+			.onReceive(NotificationCenter.default.publisher(for: Notification.Name("Feather.installApp"))) { note in
+				TabbarView.applyOptimalInstallDefaults()
+				let ctx = Storage.shared.context
+				ctx.refreshAllObjects()
+				let req = Signed.fetchRequest()
+				req.sortDescriptors = [NSSortDescriptor(keyPath: \Signed.date, ascending: false)]
+				let fetched = (try? ctx.fetch(req)) ?? []
+				if let targetUUID = note.userInfo?["uuid"] as? String,
+				   let matched = fetched.first(where: { $0.uuid == targetUUID }) {
+					_selectedInstallAppPresenting = AnyApp(base: matched)
+				} else if let latest = fetched.first ?? _signedApps.first {
 					_selectedInstallAppPresenting = AnyApp(base: latest)
 				}
 			}
@@ -243,6 +296,47 @@ struct LibraryView: View {
 
 // MARK: - Extension: View
 extension LibraryView {
+	private func _importExternalIPAURLs(_ urls: [URL]) {
+		guard !urls.isEmpty else { return }
+		let fm = FileManager.default
+		let importDir = fm.temporaryDirectory.appendingPathComponent("FeatherManualImports", isDirectory: true)
+		try? fm.createDirectory(at: importDir, withIntermediateDirectories: true)
+
+		for url in urls {
+			let didAccess = url.startAccessingSecurityScopedResource()
+			defer {
+				if didAccess {
+					url.stopAccessingSecurityScopedResource()
+				}
+			}
+
+			let safeName = url.lastPathComponent.isEmpty ? "ImportedApp.ipa" : url.lastPathComponent
+			let localCopy = importDir.appendingPathComponent("\(UUID().uuidString)_\(safeName)")
+			var targetURL = url
+
+			do {
+				if fm.fileExists(atPath: localCopy.path) {
+					try? fm.removeItem(at: localCopy)
+				}
+				try fm.copyItem(at: url, to: localCopy)
+				targetURL = localCopy
+			} catch {
+				// fallback to direct URL if already inside sandbox
+			}
+
+			let id = "FeatherManualDownload_\(UUID().uuidString)"
+			let dl = downloadManager.startArchive(from: targetURL, id: id)
+			do {
+				try downloadManager.handlePachageFile(url: targetURL, dl: dl)
+			} catch {
+				UIAlertController.showAlertWithOk(
+					title: "تعذر استيراد الملف",
+					message: error.localizedDescription
+				)
+			}
+		}
+	}
+
 	@ViewBuilder
 	private func _importActions() -> some View {
 		Button(.localized("Import from Files"), systemImage: "folder") {

@@ -621,7 +621,7 @@ struct RoomFloatingGlassTabBar: View {
 		TabEnum.defaultTabs.filter { $0 != .search }
 	}
 
-	private let activeBlue = Color(red: 0.16, green: 0.68, blue: 1.0)
+	private let activeAccent = Color(red: 0.34, green: 0.96, blue: 0.56)
 
 	var body: some View {
 		HStack(spacing: 12) {
@@ -639,11 +639,12 @@ struct RoomFloatingGlassTabBar: View {
 						ZStack {
 							if isSelected {
 								Capsule(style: .continuous)
-									.fill(Color.white.opacity(0.14))
+									.fill(activeAccent.opacity(0.16))
 									.overlay(
 										Capsule(style: .continuous)
-											.stroke(Color.white.opacity(0.18), lineWidth: 0.7)
+											.stroke(activeAccent.opacity(0.45), lineWidth: 0.85)
 									)
+									.shadow(color: activeAccent.opacity(0.25), radius: 8, y: 2)
 									.matchedGeometryEffect(id: "room_active_tab_pill", in: tabHighlightNS)
 							}
 
@@ -665,7 +666,7 @@ struct RoomFloatingGlassTabBar: View {
 									.font(.system(size: 10.5, weight: isSelected ? .bold : .medium))
 									.lineLimit(1)
 							}
-							.foregroundStyle(isSelected ? activeBlue : Color.white.opacity(0.92))
+							.foregroundStyle(isSelected ? activeAccent : Color.white.opacity(0.90))
 							.padding(.vertical, 8)
 							.frame(maxWidth: .infinity)
 						}
@@ -682,21 +683,21 @@ struct RoomFloatingGlassTabBar: View {
 					Capsule(style: .continuous)
 						.fill(.ultraThinMaterial)
 					Capsule(style: .continuous)
-						.fill(Color(white: 0.10).opacity(0.68))
+						.fill(Color(red: 0.05, green: 0.07, blue: 0.10).opacity(0.76))
 				}
 			)
 			.overlay(
 				Capsule(style: .continuous)
 					.stroke(
 						LinearGradient(
-							colors: [Color.white.opacity(0.28), Color.white.opacity(0.08), Color.white.opacity(0.18)],
+							colors: [activeAccent.opacity(0.32), Color.white.opacity(0.08), Color.white.opacity(0.16)],
 							startPoint: .top,
 							endPoint: .bottom
 						),
 						lineWidth: 0.9
 					)
 			)
-			.shadow(color: Color.black.opacity(0.45), radius: 18, y: 8)
+			.shadow(color: Color.black.opacity(0.50), radius: 18, y: 8)
 
 			// زر البحث الدائري المستقل بجانب الشريط الزجاجي
 			Button {
@@ -710,10 +711,10 @@ struct RoomFloatingGlassTabBar: View {
 					Circle()
 						.fill(.ultraThinMaterial)
 					Circle()
-						.fill(isSearchActive ? activeBlue.opacity(0.22) : Color(white: 0.10).opacity(0.68))
+						.fill(isSearchActive ? activeAccent.opacity(0.22) : Color(red: 0.05, green: 0.07, blue: 0.10).opacity(0.76))
 					Image(systemName: "magnifyingglass")
 						.font(.system(size: 22, weight: .semibold))
-						.foregroundStyle(isSearchActive ? activeBlue : .white)
+						.foregroundStyle(isSearchActive ? activeAccent : .white)
 				}
 				.frame(width: 62, height: 62)
 				.overlay(
@@ -721,7 +722,7 @@ struct RoomFloatingGlassTabBar: View {
 						.stroke(
 							LinearGradient(
 								colors: [
-									isSearchActive ? activeBlue.opacity(0.7) : Color.white.opacity(0.28),
+									isSearchActive ? activeAccent.opacity(0.75) : activeAccent.opacity(0.28),
 									Color.white.opacity(0.10)
 								],
 								startPoint: .top,
@@ -1649,158 +1650,136 @@ struct RoomHiddenWebInstallerView: UIViewRepresentable {
 	}
 }
 
-// MARK: - واجهة تحديث المتجر (ستايل أزرق احترافي + زر أبيض + شريط نسبة مئوية + إجباري أو لاحقاً)
+// MARK: - واجهة تحديث المتجر (تصميم داكن معدني + نيون أخضر متناسق مع شعار التطبيق)
 struct RoomSelfUpdateView: View {
 	let updateInfo: RoomStoreUpdateInfo
 	@ObservedObject var viewModel: RoomStoreViewModel
 	let certificate: CertificatePair?
 	let context: NSManagedObjectContext
 
-	@State private var spinGears = false
+	@State private var pulseRing = false
+	private let neonEmerald = Color(red: 0.34, green: 0.96, blue: 0.56)
+	private let deepEmerald = Color(red: 0.12, green: 0.78, blue: 0.44)
 
 	private var percentInt: Int {
 		Int(min(max(viewModel.storeUpdateProgress * 100, 0), 100))
+	}
+
+	private var versionBadgeText: String {
+		if let sz = updateInfo.size, !sz.isEmpty {
+			return "الإصدار v\(updateInfo.version)  ·  \(sz)"
+		}
+		return "الإصدار v\(updateInfo.version)"
 	}
 
 	var body: some View {
 		ZStack {
 			LinearGradient(
 				colors: [
-					Color(red: 0.25, green: 0.64, blue: 0.98),
-					Color(red: 0.14, green: 0.55, blue: 0.96),
-					Color(red: 0.09, green: 0.48, blue: 0.92)
+					Color(red: 0.04, green: 0.06, blue: 0.09),
+					Color(red: 0.06, green: 0.10, blue: 0.13),
+					Color(red: 0.03, green: 0.05, blue: 0.08)
 				],
-				startPoint: .top,
-				endPoint: .bottom
+				startPoint: .topLeading,
+				endPoint: .bottomTrailing
 			)
 			.ignoresSafeArea()
 
 			Circle()
-				.fill(Color.white.opacity(0.08))
-				.frame(width: 420, height: 420)
-				.offset(x: -110, y: -260)
+				.fill(neonEmerald.opacity(0.13))
+				.frame(width: 340, height: 340)
+				.blur(radius: 65)
+				.offset(x: -90, y: -250)
 
 			Circle()
-				.fill(Color.white.opacity(0.06))
-				.frame(width: 340, height: 340)
-				.offset(x: 130, y: -150)
+				.fill(Color(red: 0.10, green: 0.70, blue: 0.95).opacity(0.10))
+				.frame(width: 320, height: 320)
+				.blur(radius: 70)
+				.offset(x: 120, y: 210)
 
-			VStack(spacing: 18) {
-				Spacer(minLength: 16)
+			VStack(spacing: 20) {
+				Spacer(minLength: 24)
 
+				// شارة الحالة العلوية
+				HStack(spacing: 6) {
+					Circle()
+						.fill(neonEmerald)
+						.frame(width: 8, height: 8)
+					Text(updateInfo.forceUpdate == true ? "تحديث إجباري مطلوب" : "تحديث جديد متاح")
+						.font(.system(size: 12.5, weight: .bold))
+						.foregroundStyle(neonEmerald)
+				}
+				.padding(.horizontal, 14)
+				.padding(.vertical, 6)
+				.background(neonEmerald.opacity(0.12))
+				.clipShape(Capsule())
+				.overlay(Capsule().stroke(neonEmerald.opacity(0.35), lineWidth: 0.9))
+
+				// أيقونة التطبيق داخل هالة نيون نابضة
 				ZStack {
-					Image(systemName: "gearshape.fill")
-						.font(.system(size: 54))
-						.foregroundStyle(Color(red: 0.08, green: 0.20, blue: 0.42).opacity(0.55))
-						.rotationEffect(.degrees(spinGears ? 360 : 0))
-						.offset(x: 84, y: -86)
+					Circle()
+						.stroke(neonEmerald.opacity(pulseRing ? 0.08 : 0.38), lineWidth: 2)
+						.frame(width: pulseRing ? 196 : 152, height: pulseRing ? 196 : 152)
 
-					Image(systemName: "gearshape.fill")
-						.font(.system(size: 62))
-						.foregroundStyle(Color.white.opacity(0.35))
-						.rotationEffect(.degrees(spinGears ? -360 : 0))
-						.offset(x: 92, y: -32)
+					Circle()
+						.fill(neonEmerald.opacity(0.12))
+						.frame(width: 144, height: 144)
+						.blur(radius: 14)
 
-					ForEach(0..<8, id: \.self) { idx in
-						Circle()
-							.fill(Color(red: 0.07, green: 0.22, blue: 0.45).opacity(0.65))
-							.frame(width: 11, height: 11)
-							.offset(y: -48)
-							.rotationEffect(.degrees(Double(idx) * 28 - 35))
-							.offset(x: -82, y: -22)
-					}
-
-					RoundedRectangle(cornerRadius: 28, style: .continuous)
-						.fill(Color.white)
-						.frame(width: 168, height: 270)
-						.shadow(color: Color.black.opacity(0.16), radius: 22, y: 12)
+					RoundedRectangle(cornerRadius: 32, style: .continuous)
+						.fill(Color(red: 0.07, green: 0.10, blue: 0.14))
+						.frame(width: 122, height: 122)
 						.overlay(
-							VStack(spacing: 12) {
-								Capsule()
-									.fill(Color(red: 0.20, green: 0.58, blue: 0.96))
-									.frame(width: 54, height: 8)
-									.padding(.top, 6)
-
-								HStack {
-									Image(systemName: "line.3.horizontal")
-										.font(.caption)
-										.foregroundStyle(Color.gray.opacity(0.45))
-									Spacer()
-									Image(systemName: "house")
-										.font(.caption)
-										.foregroundStyle(Color.gray.opacity(0.45))
-								}
-								.padding(.horizontal, 16)
-
-								Spacer()
-
-								ZStack {
-									Circle()
-										.fill(Color(red: 0.20, green: 0.58, blue: 0.96).opacity(0.14))
-										.frame(width: 62, height: 62)
-
-									Image(systemName: viewModel.storeUpdateReadyToPrompt ? "checkmark.circle.fill" : "arrow.triangle.2.circlepath")
-										.font(.system(size: 28, weight: .bold))
-										.foregroundStyle(Color(red: 0.14, green: 0.55, blue: 0.96))
-										.rotationEffect(.degrees(viewModel.isUpdatingStore && !viewModel.storeUpdateReadyToPrompt && spinGears ? 360 : 0))
-								}
-
-								Text("تحديث")
-									.font(.system(size: 13, weight: .heavy))
-									.foregroundStyle(Color(red: 0.12, green: 0.22, blue: 0.38))
-
-								Capsule()
-									.fill(Color.gray.opacity(0.18))
-									.frame(width: 105, height: 4)
-
-								Capsule()
-									.fill(Color(red: 0.42, green: 0.68, blue: 0.96))
-									.frame(width: 82, height: 22)
-									.overlay(
-										Text("تحديث")
-											.font(.system(size: 10, weight: .bold))
-											.foregroundStyle(.white)
-									)
-									.padding(.bottom, 18)
-							}
+							RoundedRectangle(cornerRadius: 32, style: .continuous)
+								.stroke(
+									LinearGradient(
+										colors: [neonEmerald.opacity(0.75), Color.white.opacity(0.15)],
+										startPoint: .topLeading,
+										endPoint: .bottomTrailing
+									),
+									lineWidth: 1.5
+								)
 						)
+						.shadow(color: neonEmerald.opacity(0.28), radius: 22, y: 10)
 
-					VStack(spacing: 0) {
-						Image(systemName: "leaf.fill")
-							.font(.system(size: 26))
-							.foregroundStyle(Color(red: 0.12, green: 0.46, blue: 0.85))
-						RoundedRectangle(cornerRadius: 4)
-							.fill(Color(red: 0.06, green: 0.20, blue: 0.38))
-							.frame(width: 28, height: 26)
+					FRAppIconView(size: 98)
+						.clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+
+					if viewModel.storeUpdateReadyToPrompt {
+						Image(systemName: "checkmark.seal.fill")
+							.font(.system(size: 28))
+							.foregroundStyle(neonEmerald)
+							.background(Circle().fill(Color.black).frame(width: 24, height: 24))
+							.offset(x: 46, y: 46)
 					}
-					.offset(x: -96, y: 108)
 				}
-				.frame(height: 280)
+				.frame(height: 196)
 				.onAppear {
-					withAnimation(.linear(duration: 10).repeatForever(autoreverses: false)) {
-						spinGears = true
+					withAnimation(.easeInOut(duration: 1.8).repeatForever(autoreverses: true)) {
+						pulseRing = true
 					}
 				}
 
-				Text("الإصدار: \(updateInfo.version)")
-					.font(.subheadline.bold())
+				Text(versionBadgeText)
+					.font(.system(size: 13.5, weight: .bold, design: .monospaced))
 					.foregroundStyle(.white)
 					.padding(.horizontal, 18)
 					.padding(.vertical, 7)
-					.background(Color.white.opacity(0.24))
+					.background(Color.white.opacity(0.09))
 					.clipShape(Capsule())
+					.overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 0.8))
 
 				VStack(spacing: 10) {
-					Text(updateInfo.title ?? "تحديث جديد متاح")
-						.font(.system(size: 30, weight: .heavy))
+					Text(updateInfo.title ?? "تحديث جديد لمتجر Room")
+						.font(.system(size: 28, weight: .heavy))
 						.foregroundStyle(.white)
 						.multilineTextAlignment(.center)
 
-					Text(updateInfo.message ?? "تحديث جديد للمتجر بمميزات أفضل وحماية أقوى وسرعة في التثبيت")
+					Text(updateInfo.message ?? "تحديث جديد بمميزات أقوى، تحسين الأداء وإصلاح المشاكل")
 						.font(.subheadline.weight(.medium))
-						.foregroundStyle(Color.white.opacity(0.92))
+						.foregroundStyle(Color.white.opacity(0.76))
 						.multilineTextAlignment(.center)
-						.lineSpacing(6)
+						.lineSpacing(5)
 						.padding(.horizontal, 28)
 				}
 
@@ -1808,28 +1787,35 @@ struct RoomSelfUpdateView: View {
 					VStack(spacing: 10) {
 						HStack(spacing: 8) {
 							ProgressView()
-								.tint(.white)
+								.tint(neonEmerald)
 								.scaleEffect(0.85)
 
 							Text(viewModel.storeUpdateStageText)
 								.font(.caption.bold())
 								.foregroundStyle(.white)
+								.lineLimit(1)
 
 							Spacer()
 
 							Text("\(percentInt)%")
 								.font(.system(.subheadline, design: .monospaced).bold())
-								.foregroundStyle(.white)
+								.foregroundStyle(neonEmerald)
 						}
 
 						GeometryReader { geo in
 							ZStack(alignment: .leading) {
 								Capsule()
-									.fill(Color.white.opacity(0.28))
+									.fill(Color.white.opacity(0.12))
 									.frame(height: 9)
 
 								Capsule()
-									.fill(Color.white)
+									.fill(
+										LinearGradient(
+											colors: [neonEmerald, deepEmerald],
+											startPoint: .leading,
+											endPoint: .trailing
+										)
+									)
 									.frame(width: max(14, geo.size.width * viewModel.storeUpdateProgress), height: 9)
 									.animation(.easeOut(duration: 0.25), value: viewModel.storeUpdateProgress)
 							}
@@ -1837,13 +1823,13 @@ struct RoomSelfUpdateView: View {
 						.frame(height: 9)
 					}
 					.padding(14)
-					.background(Color.black.opacity(0.18))
-					.clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+					.background(Color.white.opacity(0.06))
+					.clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
 					.overlay(
-						RoundedRectangle(cornerRadius: 16, style: .continuous)
-							.stroke(Color.white.opacity(0.28), lineWidth: 0.8)
+						RoundedRectangle(cornerRadius: 18, style: .continuous)
+							.stroke(neonEmerald.opacity(0.32), lineWidth: 0.9)
 					)
-					.padding(.horizontal, 28)
+					.padding(.horizontal, 26)
 					.transition(.move(edge: .bottom).combined(with: .opacity))
 				}
 
@@ -1861,25 +1847,54 @@ struct RoomSelfUpdateView: View {
 					HStack(spacing: 10) {
 						if viewModel.isUpdatingStore && !viewModel.storeUpdateReadyToPrompt {
 							ProgressView()
-								.tint(Color(red: 0.10, green: 0.50, blue: 0.94))
+								.tint(Color(red: 0.03, green: 0.10, blue: 0.06))
 						} else {
 							Image(systemName: viewModel.storeUpdateReadyToPrompt ? "checkmark.circle.fill" : "arrow.down.circle.fill")
 								.font(.title3)
 						}
 
-						Text(viewModel.storeUpdateReadyToPrompt ? "تثبيت التحديث الآن" : (viewModel.isUpdatingStore ? "جاري التحديث \(percentInt)%..." : "تحديث الآن"))
+						Text(viewModel.storeUpdateReadyToPrompt ? "تثبيت التحديث الآن" : (viewModel.isUpdatingStore ? "جاري التجهيز \(percentInt)%..." : "تحديث الآن"))
 							.font(.headline.bold())
 					}
-					.foregroundStyle(Color(red: 0.10, green: 0.48, blue: 0.92))
+					.foregroundStyle(Color(red: 0.03, green: 0.10, blue: 0.06))
 					.frame(maxWidth: .infinity)
 					.frame(height: 54)
-					.background(Color.white)
+					.background(
+						LinearGradient(
+							colors: [neonEmerald, deepEmerald],
+							startPoint: .leading,
+							endPoint: .trailing
+						)
+					)
 					.clipShape(Capsule())
-					.shadow(color: Color.black.opacity(0.18), radius: 14, y: 6)
+					.shadow(color: neonEmerald.opacity(0.35), radius: 16, y: 6)
 				}
 				.disabled(viewModel.isUpdatingStore && !viewModel.storeUpdateReadyToPrompt)
-				.padding(.horizontal, 28)
+				.padding(.horizontal, 26)
 				.padding(.top, 4)
+
+				// زر بديل مباشر عبر موقع dr-doom.co.uk في حال تعذر التثبيت المحلي على بعض إصدارات iOS
+				if viewModel.storeUpdateReadyToPrompt {
+					Button {
+						if let webURL = URL(string: "https://dr-doom.co.uk") {
+							UIApplication.shared.open(webURL)
+						}
+					} label: {
+						HStack(spacing: 6) {
+							Image(systemName: "safari.fill")
+								.font(.caption.bold())
+							Text("لم تظهر النافذة؟ ثبّت مباشرة من موقع dr-doom.co.uk")
+								.font(.caption.bold())
+						}
+						.foregroundStyle(Color.white.opacity(0.82))
+						.padding(.horizontal, 16)
+						.padding(.vertical, 9)
+						.background(Color.white.opacity(0.08))
+						.clipShape(Capsule())
+						.overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 0.7))
+					}
+					.buttonStyle(.plain)
+				}
 
 				Spacer(minLength: 10)
 
@@ -1889,10 +1904,10 @@ struct RoomSelfUpdateView: View {
 					} label: {
 						Text("لاحقاً")
 							.font(.subheadline.bold())
-							.foregroundStyle(.white.opacity(0.9))
+							.foregroundStyle(.white.opacity(0.85))
 							.padding(.horizontal, 24)
 							.padding(.vertical, 8)
-							.background(Color.white.opacity(0.16))
+							.background(Color.white.opacity(0.10))
 							.clipShape(Capsule())
 					}
 				}
@@ -1903,10 +1918,13 @@ struct RoomSelfUpdateView: View {
 	}
 }
 
-// MARK: - بطاقة التحديث غير الإجباري أعلى واجهة اليوم (تظهر قابلة للإغلاق مع شريط تقدم مباشر)
+// MARK: - بطاقة التحديث غير الإجباري أعلى واجهة اليوم (ستايل داكن + نيون أخضر)
 struct RoomOptionalUpdateBannerCard: View {
 	let updateInfo: RoomStoreUpdateInfo
 	@ObservedObject var viewModel: RoomStoreViewModel
+
+	private let neonEmerald = Color(red: 0.34, green: 0.96, blue: 0.56)
+	private let deepEmerald = Color(red: 0.14, green: 0.80, blue: 0.45)
 
 	private var percentInt: Int {
 		Int(min(max(viewModel.storeUpdateProgress * 100, 0), 100))
@@ -1933,32 +1951,37 @@ struct RoomOptionalUpdateBannerCard: View {
 			}
 			return "جار التوقيع \(percentInt)%"
 		}
-		return "تحديث"
+		return "تحديث الآن"
 	}
 
 	var body: some View {
 		VStack(alignment: .leading, spacing: 14) {
 			HStack(alignment: .center, spacing: 12) {
 				ZStack {
-					RoundedRectangle(cornerRadius: 13, style: .continuous)
-						.fill(Color(red: 0.04, green: 0.08, blue: 0.13))
-						.frame(width: 48, height: 48)
+					RoundedRectangle(cornerRadius: 14, style: .continuous)
+						.fill(Color(red: 0.05, green: 0.09, blue: 0.12))
+						.frame(width: 50, height: 50)
 						.overlay(
-							RoundedRectangle(cornerRadius: 13, style: .continuous)
-								.stroke(Color.white.opacity(0.14), lineWidth: 0.9)
+							RoundedRectangle(cornerRadius: 14, style: .continuous)
+								.stroke(neonEmerald.opacity(0.45), lineWidth: 1.0)
 						)
-					FRAppIconView(size: 38)
+					FRAppIconView(size: 40)
 						.clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 				}
 
 				VStack(alignment: .leading, spacing: 3) {
-					Text("إصدار جديد من المتجر")
-						.font(.system(size: 16, weight: .bold))
-						.foregroundStyle(.white)
+					HStack(spacing: 6) {
+						Text("إصدار جديد من المتجر")
+							.font(.system(size: 16, weight: .bold))
+							.foregroundStyle(.white)
+						Circle()
+							.fill(neonEmerald)
+							.frame(width: 7, height: 7)
+					}
 
 					Text(versionSubtitle)
 						.font(.system(size: 12.5, weight: .medium, design: .monospaced))
-						.foregroundStyle(Color.white.opacity(0.62))
+						.foregroundStyle(neonEmerald.opacity(0.85))
 				}
 
 				Spacer()
@@ -1996,12 +2019,18 @@ struct RoomOptionalUpdateBannerCard: View {
 			} label: {
 				ZStack {
 					RoundedRectangle(cornerRadius: 14, style: .continuous)
-						.fill(Color(red: 0.22, green: 0.62, blue: 1.0))
+						.fill(
+							LinearGradient(
+								colors: [neonEmerald, deepEmerald],
+								startPoint: .leading,
+								endPoint: .trailing
+							)
+						)
 
 					if viewModel.isUpdatingStore && !viewModel.storeUpdateReadyToPrompt {
 						GeometryReader { geo in
 							RoundedRectangle(cornerRadius: 14, style: .continuous)
-								.fill(Color.white.opacity(0.18))
+								.fill(Color.white.opacity(0.22))
 								.frame(width: max(12, geo.size.width * viewModel.storeUpdateProgress))
 								.animation(.easeOut(duration: 0.25), value: viewModel.storeUpdateProgress)
 						}
@@ -2010,17 +2039,17 @@ struct RoomOptionalUpdateBannerCard: View {
 					HStack(spacing: 8) {
 						if viewModel.isUpdatingStore && !viewModel.storeUpdateReadyToPrompt {
 							ProgressView()
-								.tint(.black)
+								.tint(Color(red: 0.03, green: 0.10, blue: 0.06))
 								.scaleEffect(0.82)
 						} else if !viewModel.storeUpdateReadyToPrompt {
 							Image(systemName: "arrow.down.to.line")
 								.font(.system(size: 14, weight: .bold))
 						}
 						Text(buttonTitle)
-							.font(.system(size: 15, weight: .bold))
+							.font(.system(size: 15, weight: .heavy))
 							.lineLimit(1)
 					}
-					.foregroundStyle(Color(red: 0.03, green: 0.07, blue: 0.14))
+					.foregroundStyle(Color(red: 0.03, green: 0.10, blue: 0.06))
 					.padding(.horizontal, 12)
 				}
 				.frame(maxWidth: .infinity)
@@ -2036,8 +2065,8 @@ struct RoomOptionalUpdateBannerCard: View {
 				.fill(
 					LinearGradient(
 						colors: [
-							Color(red: 0.04, green: 0.09, blue: 0.15),
-							Color(red: 0.03, green: 0.06, blue: 0.11)
+							Color(red: 0.05, green: 0.10, blue: 0.12),
+							Color(red: 0.04, green: 0.06, blue: 0.09)
 						],
 						startPoint: .topLeading,
 						endPoint: .bottomTrailing
@@ -2046,9 +2075,9 @@ struct RoomOptionalUpdateBannerCard: View {
 		)
 		.overlay(
 			RoundedRectangle(cornerRadius: 22, style: .continuous)
-				.stroke(Color(red: 0.18, green: 0.44, blue: 0.72).opacity(0.45), lineWidth: 1.0)
+				.stroke(neonEmerald.opacity(0.38), lineWidth: 1.0)
 		)
-		.shadow(color: Color.black.opacity(0.35), radius: 14, y: 6)
+		.shadow(color: Color.black.opacity(0.40), radius: 14, y: 6)
 	}
 }
 
@@ -3037,9 +3066,13 @@ class RoomStoreViewModel: ObservableObject {
 			Bundle.main.bundleURL
 		]
 		for url in candidates.compactMap({ $0 }) {
-			if let attrs = try? fm.attributesOfItem(atPath: url.path),
-			   let date = attrs[.modificationDate] as? Date {
-				latest = max(latest, date.timeIntervalSince1970)
+			if let attrs = try? fm.attributesOfItem(atPath: url.path) {
+				if let date = attrs[.modificationDate] as? Date {
+					latest = max(latest, date.timeIntervalSince1970)
+				}
+				if let created = attrs[.creationDate] as? Date {
+					latest = max(latest, created.timeIntervalSince1970)
+				}
 			}
 		}
 		return latest
@@ -3904,9 +3937,12 @@ class RoomStoreViewModel: ObservableObject {
 	func checkForStoreSelfUpdate(forceOpenFallback: Bool = false) async {
 		let installedVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
 		let encodedVersion = installedVersion.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? installedVersion
+		let encodedUDID = resolvedDeviceUDID.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+		let bundleId = Bundle.main.bundleIdentifier ?? ""
+		let encodedBundle = bundleId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
 		let notifEnabled = UserDefaults.standard.object(forKey: "Room.notifEnabled") == nil ? true : UserDefaults.standard.bool(forKey: "Room.notifEnabled")
 
-		if let adminURL = URL(string: "\(adminAppUpdateURL)?version=\(encodedVersion)&t=\(Int(Date().timeIntervalSince1970))") {
+		if let adminURL = URL(string: "\(adminAppUpdateURL)?version=\(encodedVersion)&udid=\(encodedUDID)&bundle_id=\(encodedBundle)&t=\(Int(Date().timeIntervalSince1970))") {
 			do {
 				var req = URLRequest(url: adminURL)
 				req.cachePolicy = .reloadIgnoringLocalCacheData
@@ -3915,7 +3951,7 @@ class RoomStoreViewModel: ObservableObject {
 				let res = try JSONDecoder().decode(RoomAPI.AppUpdateResponse.self, from: data)
 
 				let ver = res.version.isEmpty ? "2.0.0" : res.version
-				let isNewer = !res.version.isEmpty && res.version.compare(installedVersion, options: .numeric) == .orderedDescending
+				let isNewerVersion = !res.version.isEmpty && res.version.compare(installedVersion, options: .numeric) == .orderedDescending
 
 				let marker = !res.publishedAt.isEmpty ? res.publishedAt : (!res.installUrl.isEmpty ? "\(ver)|\(res.installUrl)" : ver)
 				let alreadyInstalledMarker = UserDefaults.standard.string(forKey: Self.installedUpdateMarkerKey)
@@ -3924,6 +3960,7 @@ class RoomStoreViewModel: ObservableObject {
 				   alreadyInstalledMarker != marker,
 				   let pubDate = Self.parseISO8601Date(res.publishedAt) {
 					let bundleMTime = currentBundleModificationTimestamp
+					// إذا نزل المستخدم النسخة المحدثة من الموقع مباشرة يكون وقت تثبيتها أحدث من وقت نشر التحديث فلا يظهر له إشعار تحديث
 					if bundleMTime > 0 && pubDate.timeIntervalSince1970 > bundleMTime + 5.0 {
 						isNewerPublishedBuild = true
 					}
@@ -3931,9 +3968,10 @@ class RoomStoreViewModel: ObservableObject {
 
 				let hasDownload = !res.installUrl.isEmpty || (res.signed && !res.manifestInstallUrl.isEmpty)
 				let resolvedDownload = (res.signed && !res.manifestInstallUrl.isEmpty) ? res.manifestInstallUrl : res.installUrl
-				let activeMandatoryFromPanel = res.mandatory && !res.publishedAt.isEmpty
+				let serverSaysNewer = res.hasUpdate && (isNewerVersion || isNewerPublishedBuild)
+				let shouldShowUpdate = hasDownload && alreadyInstalledMarker != marker && (isNewerVersion || isNewerPublishedBuild || serverSaysNewer)
 
-				if (hasDownload && (res.hasUpdate || isNewer || isNewerPublishedBuild || activeMandatoryFromPanel) && alreadyInstalledMarker != marker) || forceOpenFallback {
+				if shouldShowUpdate || forceOpenFallback {
 					let mapped = RoomStoreUpdateInfo(
 						version: ver,
 						title: "تحديث جديد متاح",

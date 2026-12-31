@@ -31,8 +31,10 @@ struct SigningView: View {
 	) private var certificates: FetchedResults<CertificatePair>
 	
 	private func _selectedCert() -> CertificatePair? {
-		guard certificates.indices.contains(_temporaryCertificate) else { return nil }
-		return certificates[_temporaryCertificate]
+		if certificates.indices.contains(_temporaryCertificate) {
+			return certificates[_temporaryCertificate]
+		}
+		return certificates.first
 	}
 	
 	var app: AppInfoPresentable
@@ -61,20 +63,84 @@ struct SigningView: View {
 				VStack(spacing: 0) {
 					Spacer()
 					NBVariableBlurView()
-						.frame(height: UIDevice.current.userInterfaceIdiom == .pad ? 60 : 80)
+						.frame(height: UIDevice.current.userInterfaceIdiom == .pad ? 96 : 116)
 						.rotationEffect(.degrees(180))
 						.overlay {
-							Button {
-								_start()
-							} label: {
-								NBSheetButton(title: .localized("Start Signing"), style: .prominent)
-									.padding()
+							VStack(spacing: 8) {
+								Button {
+									_start(autoInstall: true)
+								} label: {
+									HStack(spacing: 8) {
+										if _isSigning {
+											ProgressView()
+												.tint(Color(red: 0.04, green: 0.12, blue: 0.07))
+										} else {
+											Image(systemName: "checkmark.seal.fill")
+												.font(.system(size: 16, weight: .bold))
+										}
+										Text(_isSigning ? "جاري التوقيع والتجهيز..." : "توقيع وتثبيت الآن")
+											.font(.system(size: 16, weight: .heavy))
+									}
+									.foregroundStyle(Color(red: 0.04, green: 0.12, blue: 0.07))
+									.frame(maxWidth: .infinity)
+									.frame(height: 50)
+									.background(
+										LinearGradient(
+											colors: [
+												Color(red: 0.34, green: 0.96, blue: 0.56),
+												Color(red: 0.16, green: 0.84, blue: 0.48)
+											],
+											startPoint: .leading,
+											endPoint: .trailing
+										)
+									)
+									.clipShape(Capsule())
+									.shadow(color: Color(red: 0.20, green: 0.90, blue: 0.50).opacity(0.35), radius: 12, y: 4)
+								}
+								.buttonStyle(.plain)
+
+								if !_isSigning {
+									Button {
+										_start(autoInstall: false)
+									} label: {
+										Text("توقيع وحفظ بالمكتبة فقط")
+											.font(.system(size: 12.5, weight: .semibold))
+											.foregroundStyle(Color.white.opacity(0.75))
+									}
+									.buttonStyle(.plain)
+								}
 							}
-							.buttonStyle(.plain)
-							.offset(y: UIDevice.current.userInterfaceIdiom == .pad ? -20 : -40)
+							.padding(.horizontal, 18)
+							.offset(y: UIDevice.current.userInterfaceIdiom == .pad ? -12 : -22)
 						}
 				}
 				.ignoresSafeArea(edges: .bottom)
+			}
+			.overlay {
+				if _isSigning {
+					ZStack {
+						Color.black.opacity(0.52).ignoresSafeArea()
+						VStack(spacing: 14) {
+							ProgressView()
+								.scaleEffect(1.25)
+								.tint(Color(red: 0.34, green: 0.96, blue: 0.56))
+							Text("جاري توقيع التطبيق...")
+								.font(.headline.bold())
+								.foregroundStyle(.white)
+							Text("يرجى الانتظار لحظات حتى تفتح نافذة التثبيت")
+								.font(.caption)
+								.foregroundStyle(Color.white.opacity(0.72))
+						}
+						.padding(.horizontal, 26)
+						.padding(.vertical, 22)
+						.background(.ultraThinMaterial)
+						.clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+						.overlay(
+							RoundedRectangle(cornerRadius: 22, style: .continuous)
+								.stroke(Color(red: 0.34, green: 0.96, blue: 0.56).opacity(0.4), lineWidth: 1)
+						)
+					}
+				}
 			}
 
 			.toolbar {
@@ -263,21 +329,27 @@ extension SigningView {
 
 // MARK: - Extension: View (import)
 extension SigningView {
-	private func _start() {
+	private func _start(autoInstall: Bool = true) {
 		guard
 			_selectedCert() != nil || _temporaryOptions.signingOption != .default
 		else {
 			UIAlertController.showAlertWithOk(
 				title: .localized("No Certificate"),
-				message: .localized("Please go to settings and import a valid certificate"),
+				message: "يرجى إضافة شهادة توقيع أولاً من الإعدادات ثم إعادة المحاولة.",
 				isCancel: true
 			)
 			return
 		}
 
+		TabbarView.applyOptimalInstallDefaults()
 		let generator = UIImpactFeedbackGenerator(style: .light)
 		generator.impactOccurred()
 		_isSigning = true
+
+		let ctx = Storage.shared.context
+		let sigReq = Signed.fetchRequest()
+		sigReq.sortDescriptors = [NSSortDescriptor(keyPath: \Signed.date, ascending: false)]
+		let beforeUUIDs = Set(((try? ctx.fetch(sigReq)) ?? []).compactMap(\.uuid))
 		
 		FR.signPackageFile(
 			app,
@@ -286,12 +358,13 @@ extension SigningView {
 			certificate: _selectedCert()
 		) { error in
 			if let error {
+				_isSigning = false
 				let ok = UIAlertAction(title: .localized("Dismiss"), style: .cancel) { _ in
 					dismiss()
 				}
 				
 				UIAlertController.showAlert(
-					title: "Error",
+					title: "فشل التوقيع",
 					message: error.localizedDescription,
 					actions: [ok]
 				)
@@ -303,11 +376,27 @@ extension SigningView {
 					Storage.shared.deleteApp(for: app)
 				}
 				
-				if _temporaryOptions.post_installAppAfterSigned {
-					DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-						NotificationCenter.default.post(name: Notification.Name("Feather.installApp"), object: nil)
+				let shouldInstall = autoInstall || _temporaryOptions.post_installAppAfterSigned
+				if shouldInstall {
+					DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {
+						ctx.refreshAllObjects()
+						let afterSigned = (try? ctx.fetch(sigReq)) ?? []
+						let newlySigned = afterSigned.first(where: { item in
+							guard let u = item.uuid, !u.isEmpty else { return false }
+							return !beforeUUIDs.contains(u)
+						}) ?? afterSigned.first
+						var info: [AnyHashable: Any] = [:]
+						if let u = newlySigned?.uuid {
+							info["uuid"] = u
+						}
+						NotificationCenter.default.post(
+							name: Notification.Name("Feather.installApp"),
+							object: nil,
+							userInfo: info.isEmpty ? nil : info
+						)
 					}
 				}
+				_isSigning = false
 				dismiss()
 			}
 		}

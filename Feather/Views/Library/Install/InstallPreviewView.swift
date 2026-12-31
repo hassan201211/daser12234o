@@ -59,8 +59,8 @@ struct InstallPreviewView: View {
 		.onReceive(viewModel.$status) { newStatus in
 			if _installationMethod == 0 {
 				if case .ready = newStatus {
-					if _serverMethod == 0 {
-						UIApplication.shared.open(URL(string: installer.iTunesLink)!)
+					if _serverMethod == 0, let url = URL(string: installer.preferredITunesLink) {
+						UIApplication.shared.open(url)
 					} else if _serverMethod == 1 {
 						_isWebviewPresenting = true
 					}
@@ -126,6 +126,16 @@ struct InstallPreviewView: View {
 					UIApplication.openApp(with: app.identifier ?? "")
 				} label: {
 					NBButton("Open", systemImage: "", style: .text)
+				}
+				.padding()
+				.compatTransition()
+			} else if case .ready = viewModel.status, _installationMethod == 0 {
+				Button {
+					if let url = URL(string: installer.preferredITunesLink) {
+						UIApplication.shared.open(url)
+					}
+				} label: {
+					NBButton("تثبيت الآن", systemImage: "", style: .text)
 				}
 				.padding()
 				.compatTransition()
